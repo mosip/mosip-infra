@@ -18,7 +18,7 @@ function installing_apitestrig() {
   echo Copy Configmaps
   ./copy_cm.sh
 
-  echo  Copy Secrtes
+  echo Copy Secrets
   ./copy_secrets.sh
 
   echo "Delete s3, db, & apitestrig configmap if exists"
