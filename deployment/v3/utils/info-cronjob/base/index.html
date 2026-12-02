@@ -202,11 +202,14 @@
   };
   setEnv(env);
 
-  const theme = localStorage.getItem("info-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  // localStorage throws (SecurityError) when site data is blocked; never let
+  // that stop the script, or loadReport() below would never run.
+  const storedTheme = (() => { try { return localStorage.getItem("info-theme"); } catch { return null; } })();
+  const theme = storedTheme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
   document.documentElement.classList.toggle("light", theme === "light");
   $("#theme").onclick = () => {
     const light = document.documentElement.classList.toggle("light");
-    localStorage.setItem("info-theme", light ? "light" : "dark");
+    try { localStorage.setItem("info-theme", light ? "light" : "dark"); } catch { /* not persisted */ }
   };
 
   const params = new URLSearchParams(location.hash.slice(1));
@@ -287,10 +290,10 @@
     const count = (st) => st === "all" ? W.length : st === "floating" ? W.filter((w) => w.floating).length : W.filter((w) => w.status === st).length;
     const uniq = new Set(W.flatMap((w) => w.allImages)).size;
     const cards = [
-      `<div class="stat" style="--c:var(--accent2)" data-ns><div class="k">Namespaces</div><div class="v">${data.namespaces.length}</div></div>`,
+      `<div class="stat" style="--c:var(--accent2)" data-ns role="button" tabindex="0"><div class="k">Namespaces</div><div class="v">${data.namespaces.length}</div></div>`,
       ...Object.entries(STATUS).map(([k, s]) =>
-        `<div class="stat ${state.status === k ? "active" : ""}" style="--c:${s.color}" data-status="${k}"><div class="k">${s.label}</div><div class="v">${count(k)}</div></div>`),
-      `<div class="stat" style="--c:var(--info)" data-img><div class="k">Unique images</div><div class="v">${uniq}</div></div>`,
+        `<div class="stat ${state.status === k ? "active" : ""}" style="--c:${s.color}" data-status="${k}" role="button" tabindex="0" aria-pressed="${state.status === k}"><div class="k">${s.label}</div><div class="v">${count(k)}</div></div>`),
+      `<div class="stat" style="--c:var(--info)" data-img role="button" tabindex="0"><div class="k">Unique images</div><div class="v">${uniq}</div></div>`,
     ];
     $("#stats").innerHTML = cards.join("");
     $("#stats").querySelectorAll("[data-status]").forEach((el) => el.onclick = () => {
@@ -303,7 +306,7 @@
   function renderKinds() {
     const counts = Object.fromEntries(KINDS.map((k) => [k, data.workloads.filter((w) => w.kind === k).length]));
     $("#kinds").innerHTML = ["all", ...KINDS].map((k) =>
-      `<span class="chip ${state.kind === k ? "on" : ""}" data-k="${k}">${k === "all" ? "All kinds" : k} ${k === "all" ? "" : `<b>${counts[k]}</b>`}</span>`).join("");
+      `<span class="chip ${state.kind === k ? "on" : ""}" data-k="${k}" role="button" tabindex="0" aria-pressed="${state.kind === k}">${k === "all" ? "All kinds" : k} ${k === "all" ? "" : `<b>${counts[k]}</b>`}</span>`).join("");
     $("#kinds").querySelectorAll(".chip").forEach((el) => el.onclick = () => { state.kind = el.dataset.k; render(); });
   }
 
@@ -341,7 +344,7 @@
       const bad = problems(ns);
       return `<div class="ns ${state.collapsed ? "collapsed" : ""}" style="animation-delay:${Math.min(i, 20) * 15}ms">
         <div class="bar">${seg}</div>
-        <div class="ns-head"><span class="caret">▾</span><span class="name">${hl(ns)}</span>
+        <div class="ns-head" role="button" tabindex="0" aria-expanded="${!state.collapsed}"><span class="caret">▾</span><span class="name">${hl(ns)}</span>
           ${bad ? `<span class="pill degraded">${bad} not ready</span>` : ""}<span class="count">${n} workload${n > 1 ? "s" : ""}</span></div>
         <div class="rows">${ws.map(rowHtml).join("")}</div></div>`;
     }).join("")}</div>`;
@@ -369,6 +372,7 @@
   const empty = () => `<div class="empty"><div class="big">🔭</div>Nothing matches these filters.</div>`;
 
   function render() {
+    if (!data) return;
     saveHash();
     renderStats();
     renderKinds();
@@ -376,7 +380,7 @@
     $("#view").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.view));
     const list = data.workloads.filter(matches);
     $("#main").innerHTML = state.view === "img" ? renderImages(list) : renderNamespaces(list);
-    $("#main").querySelectorAll(".ns-head").forEach((h) => h.onclick = () => h.parentElement.classList.toggle("collapsed"));
+    $("#main").querySelectorAll(".ns-head").forEach((h) => h.onclick = () => h.setAttribute("aria-expanded", !h.parentElement.classList.toggle("collapsed")));
   }
 
   function toast(msg) {
@@ -390,6 +394,8 @@
     navigator.clipboard?.writeText(el.dataset.copy).then(() => toast(`Copied ${el.dataset.copy}`), () => toast(el.dataset.copy));
   });
   document.addEventListener("keydown", (e) => {
+    // Keyboard activation for the clickable cards, chips and namespace headers
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[role=button]")) { e.preventDefault(); e.target.click(); return; }
     if (e.key === "/" && document.activeElement !== $("#q")) { e.preventDefault(); $("#q").focus(); }
     if (e.key === "Escape" && document.activeElement === $("#q")) { $("#q").value = ""; state.q = ""; render(); $("#q").blur(); }
   });
@@ -407,14 +413,20 @@
     return `"${s.replace(/"/g, '""')}"`;
   }
   $("#csv").onclick = () => {
+    if (!data) return;
     const rows = [["namespace", "kind", "name", "status", "ready", "desired", "schedule", "images", "init_images"]];
     for (const w of data.workloads.filter(matches))
       rows.push([w.namespace, w.kind, w.name, w.status, w.ready ?? "", w.desired ?? "", w.schedule ?? "",
         w.images.join(" "), w.initImages.join(" ")]);
     const csv = rows.map((r) => r.map(csvCell).join(",")).join("\n");
-    const a = Object.assign(document.createElement("a"), {
-      href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: `${env}-workloads.csv` });
-    a.click(); URL.revokeObjectURL(a.href);
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: `${env}-workloads.csv` });
+    // Firefox/Safari cancel the download if the anchor is detached or the blob
+    // URL is revoked synchronously, so attach it and revoke on the next tick.
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); });
   };
 
   // Upper bound on how long between collector runs, from a 5-field cron expression.
@@ -426,6 +438,8 @@
     const isStar = (f) => f === "*";
     const step = (f) => { const m = /^\*\/(\d+)$/.exec(f); return m ? +m[1] : null; };
     if (!isStar(dow) || step(dow)) return 8 * 86400 * 1000; // weekly-ish
+    if (step(mon)) return (step(mon) * 31 + 5) * 86400 * 1000; // every N months
+    if (!isStar(mon)) return 370 * 86400 * 1000; // yearly-ish (specific month)
     if (!isStar(dom) || step(dom) || !isStar(mon) || step(mon)) return 40 * 86400 * 1000; // monthly-ish
     if (step(hour)) return (step(hour) + 2) * 3600 * 1000;
     if (!isStar(hour)) return 26 * 3600 * 1000; // once a day
@@ -448,6 +462,7 @@
     fetch("/info/info.json", { cache: "no-cache" })
       .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
       .then((d) => {
+        if (data && Date.parse(d.generatedAt) < Date.parse(data.generatedAt)) return showUpdated();
         if (data && d.generatedAt === data.generatedAt) return showUpdated();
         d.workloads.forEach((w) => {
           w.status = statusOf(w);

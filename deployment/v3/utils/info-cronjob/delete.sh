@@ -10,17 +10,16 @@ NS=info
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 function deleting_info_cronjob() {
-  while true; do
-      read -p "Are you sure you want to delete the info CronJob?(Y/n) " yn
-      if [ "$yn" = "Y" ]
-        then
-          kubectl delete -k "$DIR/base" --ignore-not-found
-          kubectl -n $NS delete configmap info-output --ignore-not-found
-          break
-        else
-          break
-      fi
-  done
+  read -p "Are you sure you want to delete the info CronJob, dashboard and the '$NS' namespace? (y/N) " yn || yn=""
+  if [[ "$yn" =~ ^[Yy]$ ]]; then
+    kubectl delete -k "$DIR/base" --ignore-not-found
+    kubectl -n $NS delete configmap info-output --ignore-not-found
+    # install.sh creates the namespace itself; the kustomization only sets it
+    # on resources, so `delete -k` leaves it behind.
+    kubectl delete namespace $NS --ignore-not-found
+  else
+    echo "Aborted. Nothing was deleted."
+  fi
   return 0
 }
 

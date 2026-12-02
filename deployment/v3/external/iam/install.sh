@@ -115,6 +115,15 @@ done
 echo Creating $NS namespace
 kubectl create ns $NS
 
+copied_superuser_secret=false
+function cleanup_copied_superuser_secret() {
+  if [ "$copied_superuser_secret" = true ]; then
+    echo "Removing copied superuser Secret ${SU_SECRET_NAME:-postgres-postgresql} from $NS namespace."
+    kubectl delete secret "${SU_SECRET_NAME:-postgres-postgresql}" -n $NS --ignore-not-found || true
+    copied_superuser_secret=false
+  fi
+}
+
 function configuring_keycloak_db() {
   HELM_DB_FLAGS=""
 
@@ -137,8 +146,19 @@ function configuring_keycloak_db() {
       ./copy_cm.sh
       ./copy_secrets.sh
       copied_superuser_secret=true
+      # Remove the copied superuser Secret on every exit path (success,
+      # validation error, Job failure/timeout, Ctrl+C), not only on success.
+      trap cleanup_copied_superuser_secret EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+      # The in-cluster postgres chart (external/postgres/values.yaml) writes
+      # mosip-database-hostname-override / -port-override, while the Ansible
+      # external-Postgres setup (external/postgres/ansible/postgresql-setup.yml)
+      # writes postgres-host / postgres-port. Accept either.
       DB_HOST=$(kubectl get configmap postgres-setup-config -n $NS -o jsonpath='{.data.mosip-database-hostname-override}')
+      [ -n "$DB_HOST" ] || DB_HOST=$(kubectl get configmap postgres-setup-config -n $NS -o jsonpath='{.data.postgres-host}')
       DB_PORT=$(kubectl get configmap postgres-setup-config -n $NS -o jsonpath='{.data.mosip-database-port-override}')
+      [ -n "$DB_PORT" ] || DB_PORT=$(kubectl get configmap postgres-setup-config -n $NS -o jsonpath='{.data.postgres-port}')
       SU_USER="postgres"
     else
       read -p "External DB host: " DB_HOST
@@ -149,6 +169,20 @@ function configuring_keycloak_db() {
       read -p "Existing Secret name in '$NS' ns holding the superuser password: " SU_SECRET_NAME
       read -p "Key within that secret: " SU_SECRET_KEY
     fi
+
+    # An empty host makes psql fall back to a local Unix socket inside the Job
+    # pod, which fails with a misleading error -- refuse it up front.
+    if [ -z "$DB_HOST" ]; then
+      echo "ERROR: External DB host is empty. If reusing postgres-setup-config, it must contain"
+      echo "       mosip-database-hostname-override or postgres-host. Aborting install."
+      exit 1
+    fi
+    if ! [[ "$DB_PORT" =~ ^[0-9]{1,5}$ ]] || [ $((10#$DB_PORT)) -lt 1 ] || [ $((10#$DB_PORT)) -gt 65535 ]; then
+      echo "ERROR: External DB port '$DB_PORT' is empty or invalid (expected 1-65535). If reusing"
+      echo "       postgres-setup-config, it must contain mosip-database-port-override or postgres-port. Aborting install."
+      exit 1
+    fi
+    DB_PORT=$((10#$DB_PORT))
 
     # Always generate a dedicated password for the Keycloak DB user -- never
     # reused from db-common-secrets or any other MOSIP module's DB password.
@@ -181,23 +215,39 @@ function configuring_keycloak_db() {
     # incompletely provisioned database is not safe to point Keycloak at,
     # and the copied superuser Secret below must only be removed on success.
     #
-    # `kubectl wait` alone is not reliable here: for a Job that completes
-    # very quickly, the condition can already be true before `wait` attaches
-    # its watch, causing a spurious timeout even though the Job succeeded.
-    # So treat `kubectl wait`'s result as informational only, and make the
-    # actual decision from the Job's own status afterward.
-    kubectl wait --for=condition=complete job/keycloak-db-init -n $NS --timeout=120s || true
-    JOB_SUCCEEDED=$(kubectl get job keycloak-db-init -n $NS -o jsonpath='{.status.succeeded}' 2>/dev/null)
-    if [ "${JOB_SUCCEEDED:-0}" -ge 1 ]; then
-      if [ "$copied_superuser_secret" = true ]; then
-        echo "Removing copied superuser Secret $SU_SECRET_NAME from $NS namespace (no longer needed after DB initialization)."
-        kubectl delete secret "$SU_SECRET_NAME" -n $NS --ignore-not-found
+    # Poll the Job's own status until it is Complete or Failed. A fixed short
+    # `kubectl wait` timeout is not enough: on a fresh node the image pull plus
+    # a remote DB connection can take minutes, and the Job would still be
+    # running (and later succeed) when the script gave up. Only an actual
+    # Failed Job -- or a very long overall timeout -- aborts the install.
+    DB_INIT_TIMEOUT=${KEYCLOAK_DB_INIT_TIMEOUT:-900}
+    echo "Waiting up to ${DB_INIT_TIMEOUT}s for keycloak-db-init to finish (override with KEYCLOAK_DB_INIT_TIMEOUT)..."
+    job_state=""
+    waited=0
+    while [ "$waited" -lt "$DB_INIT_TIMEOUT" ]; do
+      if [ "$(kubectl get job keycloak-db-init -n $NS -o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' 2>/dev/null)" = "True" ]; then
+        job_state=complete; break
       fi
-    else
-      echo "ERROR: keycloak-db-init did not complete -- check 'kubectl logs -n $NS job/keycloak-db-init'."
-      echo "The failed Job has been left in place for troubleshooting. Aborting install."
+      if [ "$(kubectl get job keycloak-db-init -n $NS -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' 2>/dev/null)" = "True" ]; then
+        job_state=failed; break
+      fi
+      sleep 5
+      waited=$((waited + 5))
+    done
+
+    if [ "$job_state" != "complete" ]; then
+      if [ "$job_state" = "failed" ]; then
+        echo "ERROR: keycloak-db-init failed -- check 'kubectl logs -n $NS job/keycloak-db-init'."
+      else
+        echo "ERROR: keycloak-db-init did not finish within ${DB_INIT_TIMEOUT}s -- check 'kubectl logs -n $NS job/keycloak-db-init'."
+      fi
+      echo "The Job has been left in place for troubleshooting. Aborting install."
       exit 1
     fi
+    echo "keycloak-db-init completed."
+    # Superuser credential is no longer needed; remove it now rather than
+    # waiting for the EXIT trap (the helm install below can take a while).
+    cleanup_copied_superuser_secret
 
     HELM_DB_FLAGS="--set postgresql.enabled=false \
       --set externalDatabase.host=$DB_HOST \

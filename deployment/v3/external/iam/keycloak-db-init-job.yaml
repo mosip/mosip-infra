@@ -55,11 +55,14 @@ spec:
               # `:'var'`/`:"var"` interpolation handles quoting safely, but only when
               # the SQL is read as a script/stdin -- verified directly that `-c`
               # does NOT perform this substitution, so these two statements are
-              # piped in via a heredoc instead of `-c`.
+              # piped in via a heredoc instead of `-c`. The password itself is
+              # read inside psql via \set + a printenv backtick command rather than passed as
+              # `-v db_user_pwd=...`, so it never appears in the process args.
               if [ "$ROLE_EXISTS" != "1" ]; then
                 echo "Creating role $DB_USER"
                 psql -h "$DB_HOST" -p "$DB_PORT" -U "$SU_USER" -d postgres -v ON_ERROR_STOP=1 \
-                  -v db_user="$DB_USER" -v db_user_pwd="$DB_USER_PWD" <<'SQL'
+                  -v db_user="$DB_USER" <<'SQL'
+              \set db_user_pwd `printenv DB_USER_PWD`
               CREATE ROLE :"db_user" WITH LOGIN PASSWORD :'db_user_pwd';
               SQL
               else
@@ -69,7 +72,8 @@ spec:
                 # externalDatabase config and the actual DB role never drift apart.
                 echo "Role $DB_USER already exists, syncing password"
                 psql -h "$DB_HOST" -p "$DB_PORT" -U "$SU_USER" -d postgres -v ON_ERROR_STOP=1 \
-                  -v db_user="$DB_USER" -v db_user_pwd="$DB_USER_PWD" <<'SQL'
+                  -v db_user="$DB_USER" <<'SQL'
+              \set db_user_pwd `printenv DB_USER_PWD`
               ALTER ROLE :"db_user" WITH LOGIN PASSWORD :'db_user_pwd';
               SQL
               fi

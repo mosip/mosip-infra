@@ -20,12 +20,17 @@ function cleanup_secret_dir() {
   [ -z "$SECRET_DIR" ] || rm -rf -- "$SECRET_DIR"
 }
 # Fix 1: also clean up on Ctrl+C / termination, not just normal EXIT
-trap cleanup_secret_dir EXIT INT TERM
+trap cleanup_secret_dir EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 function ask_yes_no() {
   local ans
   while true; do
-    read -r -p "Do you want to continue configuring Captcha secrets for $1 ? (y/n) : " ans
+    read -r -p "Do you want to continue configuring Captcha secrets for $1 ? (y/n) : " ans || {
+      echo "ERROR: Cannot read confirmation input." >&2
+      exit 1
+    }
     case "$ans" in
       Y|y) return 0 ;;
       N|n) return 1 ;;

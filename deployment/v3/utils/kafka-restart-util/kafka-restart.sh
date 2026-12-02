@@ -109,12 +109,20 @@ if [ ${#WEBSUB_REPLICAS[@]} -eq 0 ]; then
   fatal "no deployments found in ns=websub. Confirm you are pointed at the right cluster: kubectl config current-context"
 fi
 
-log "Scaling down all websub deployments to 0"
-kubectl scale deployment --all --replicas=0 -n websub || warn "websub scale-down failed"
+log "Scaling down the recorded websub deployments to 0"
+# Scale only the deployments whose counts were recorded above, so every one
+# that is stopped here is restored in step 3.
+kubectl scale deployment "${!WEBSUB_REPLICAS[@]}" --replicas=0 -n websub || warn "websub scale-down failed"
 
 log "Waiting for websub pods to terminate"
-kubectl wait --for=delete pod --all -n websub --timeout="${TIMEOUT}" \
-  || warn "some websub pods still terminating after ${TIMEOUT}"
+# `kubectl wait --for=delete --all` exits non-zero ("no matching resources
+# found") when the pods are already gone, so only wait if any remain.
+if [ -n "$(kubectl get pods -n websub -o name 2>/dev/null)" ]; then
+  kubectl wait --for=delete pod --all -n websub --timeout="${TIMEOUT}" \
+    || warn "some websub pods still terminating after ${TIMEOUT}"
+else
+  log "No websub pods left"
+fi
 
 ##############################################################################
 # 2. Restart Kafka + Zookeeper statefulsets and kafka-ui simultaneously
