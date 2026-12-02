@@ -395,7 +395,16 @@
   });
   document.addEventListener("keydown", (e) => {
     // Keyboard activation for the clickable cards, chips and namespace headers
-    if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[role=button]")) { e.preventDefault(); e.target.click(); return; }
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[role=button]")) {
+      e.preventDefault();
+      const el = e.target, d = el.dataset;
+      // Chips and status cards are re-created by render(); find the replacement so focus stays put.
+      const sel = d.status ? `[data-status="${CSS.escape(d.status)}"]` : d.k ? `[data-k="${CSS.escape(d.k)}"]`
+        : el.hasAttribute("data-ns") ? "[data-ns]" : el.hasAttribute("data-img") ? "[data-img]" : null;
+      el.click();
+      if (!el.isConnected && sel) document.querySelector(sel)?.focus();
+      return;
+    }
     if (e.key === "/" && document.activeElement !== $("#q")) { e.preventDefault(); $("#q").focus(); }
     if (e.key === "Escape" && document.activeElement === $("#q")) { $("#q").value = ""; state.q = ""; render(); $("#q").blur(); }
   });
@@ -434,7 +443,10 @@
   function staleAfterMs(schedule) {
     const parts = String(schedule || "").trim().split(/\s+/);
     if (parts.length !== 5) return 26 * 3600 * 1000;
-    const [min, hour, dom, mon, dow] = parts;
+    // Treat "*/1" and full ranges (e.g. month 1-12) as "*", so they are not mistaken for yearly/monthly schedules.
+    const norm = (f, ...full) => (f === "*/1" || full.includes(f) ? "*" : f);
+    const [min, hour, dom, mon, dow] = [norm(parts[0], "0-59"), norm(parts[1], "0-23"), norm(parts[2], "1-31"),
+      norm(parts[3], "1-12"), norm(parts[4], "0-6", "0-7", "1-7")];
     const isStar = (f) => f === "*";
     const step = (f) => { const m = /^\*\/(\d+)$/.exec(f); return m ? +m[1] : null; };
     if (!isStar(dow) || step(dow)) return 8 * 86400 * 1000; // weekly-ish
