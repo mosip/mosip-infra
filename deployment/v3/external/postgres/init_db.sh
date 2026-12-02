@@ -28,10 +28,10 @@ function initialize_db() {
               echo "  Port: 5432 (default)"
               
               # Update all host entries to container default
-              sed -i 's/host: "[^"]*"/host: "postgres-postgresql.postgres"/g' init_values.yaml
+              sed -i 's/^\([[:space:]]*host:\) "[^"]*"[[:space:]]*$/\1 "postgres-postgresql.postgres"/' init_values.yaml
               
               # Update all port entries to container default
-              sed -i 's/port: [0-9]*/port: 5432/g' init_values.yaml
+              sed -i 's/^\([[:space:]]*port:\) [0-9][0-9]*[[:space:]]*$/\1 5432/' init_values.yaml
               
               echo "✓ Updated init_values.yaml with container PostgreSQL settings"
               echo ""
@@ -51,6 +51,12 @@ function initialize_db() {
                   echo "Error: Host cannot be empty. Please run the script again and provide a valid host."
                   exit 1
               fi
+              # Hostname / IPv4 / IPv6 characters only: anything else (quotes,
+              # spaces, '/', '&', '\\') would break the YAML or the sed below.
+              if ! [[ "$external_host" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+                  echo "Error: Invalid host '$external_host'. Use a hostname or IP address (letters, digits, '.', '-', ':')."
+                  exit 1
+              fi
               
               echo ""
               read -p "Enter your external PostgreSQL port [5432]: " external_port
@@ -62,21 +68,26 @@ function initialize_db() {
               fi
               
               # Validate port number
-              if ! [[ "$external_port" =~ ^[0-9]+$ ]] || [ "$external_port" -lt 1 ] || [ "$external_port" -gt 65535 ]; then
+              if ! [[ "$external_port" =~ ^[0-9]{1,5}$ ]] || [ $((10#$external_port)) -lt 1 ] || [ $((10#$external_port)) -gt 65535 ]; then
                   echo "Error: Invalid port number. Port must be a number between 1 and 65535."
                   exit 1
               fi
+              external_port=$((10#$external_port))
               
               echo ""
               echo "Updating init_values.yaml with external PostgreSQL configuration:"
               echo "  Host: $external_host"
               echo "  Port: $external_port"
               
-              # Update all host entries in init_values.yaml
-              sed -i "s/host: \".*\"/host: \"$external_host\"/g" init_values.yaml
+              # Update all host entries in init_values.yaml. Patterns are anchored to
+              # the whole `host:` / `port:` line so they cannot hit other keys or values.
+              # Escape sed replacement metacharacters (defence in depth; the host was
+              # already validated above).
+              external_host_sed=$(printf '%s' "$external_host" | sed -e 's/[\\/&]/\\&/g')
+              sed -i "s/^\([[:space:]]*host:\) \"[^\"]*\"[[:space:]]*\$/\1 \"$external_host_sed\"/" init_values.yaml
 
               # Update all port entries in init_values.yaml
-              sed -i "s/port: [0-9]*/port: $external_port/g" init_values.yaml
+              sed -i "s/^\([[:space:]]*port:\) [0-9][0-9]*[[:space:]]*\$/\1 $external_port/" init_values.yaml
               
               echo "✓ Updated init_values.yaml with external PostgreSQL host: $external_host and port: $external_port"
               echo ""

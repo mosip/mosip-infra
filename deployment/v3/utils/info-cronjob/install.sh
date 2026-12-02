@@ -82,8 +82,8 @@ function read_settings() {
       exit 1
     fi
   fi
-  if ! [[ "$ENV_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
-    echo "ERROR: ENV_NAME '$ENV_NAME' must be non-empty and contain only letters, digits, '.', '_' or '-'; EXITING;"
+  if [ -z "$ENV_NAME" ]; then
+    echo "ERROR: ENV_NAME must be non-empty; EXITING;"
     exit 1
   fi
   if [ -z "$CLUSTER_NAME" ]; then
@@ -197,6 +197,10 @@ function confirm_uninstall_helm() {
 
 function installing_info_cronjob() {
   read_settings
+  if [ "$DRY_RUN" != "1" ] && ! command -v helm >/dev/null; then
+    echo "ERROR: helm is required to check for and migrate the old info release." >&2
+    exit 1
+  fi
 
   OVERLAY=$(mktemp -d)
   trap 'rm -rf "$OVERLAY"' EXIT
