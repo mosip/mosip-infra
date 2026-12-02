@@ -10,11 +10,17 @@ function deleting_keycloak() {
   NS=keycloak
   while true; do
       read -p "Are you sure you want to delete Keyclaok? This is DANGEROUS! (Y/n) " yn
-      if [ $yn = "Y" ]
+      if [ "$yn" = "Y" ]
         then
-          helm -n $NS delete keycloak
-          helm -n $NS delete keycloak-init
-          helm -n $NS delete istio-addons
+          # Skip releases that are not installed (e.g. keycloak-init was never
+          # run), so the remaining releases are still removed.
+          for release in keycloak keycloak-init istio-addons; do
+            if helm -n $NS status "$release" >/dev/null 2>&1; then
+              helm -n $NS delete "$release"
+            else
+              echo "Release $release not found in $NS, skipping."
+            fi
+          done
           break
         else
           break

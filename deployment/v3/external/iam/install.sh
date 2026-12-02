@@ -119,8 +119,15 @@ copied_superuser_secret=false
 function cleanup_copied_superuser_secret() {
   if [ "$copied_superuser_secret" = true ]; then
     echo "Removing copied superuser Secret ${SU_SECRET_NAME:-postgres-postgresql} from $NS namespace."
-    kubectl delete secret "${SU_SECRET_NAME:-postgres-postgresql}" -n $NS --ignore-not-found || true
-    copied_superuser_secret=false
+    # Clear the flag only once the Secret is really gone. On failure, return
+    # non-zero: mid-install this stops the script (set -e), and the EXIT trap
+    # then retries the deletion.
+    if kubectl delete secret "${SU_SECRET_NAME:-postgres-postgresql}" -n $NS --ignore-not-found; then
+      copied_superuser_secret=false
+    else
+      echo "ERROR: could not delete copied superuser Secret ${SU_SECRET_NAME:-postgres-postgresql} from $NS -- delete it manually." >&2
+      return 1
+    fi
   fi
 }
 

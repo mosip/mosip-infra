@@ -117,7 +117,12 @@ kubectl scale deployment "${!WEBSUB_REPLICAS[@]}" --replicas=0 -n websub || warn
 log "Waiting for websub pods to terminate"
 # `kubectl wait --for=delete --all` exits non-zero ("no matching resources
 # found") when the pods are already gone, so only wait if any remain.
-if [ -n "$(kubectl get pods -n websub -o name 2>/dev/null)" ]; then
+# A failed query is not treated as "no pods": warn and fall back to the wait.
+if ! websub_pods=$(kubectl get pods -n websub -o name 2>/dev/null); then
+  warn "could not list websub pods; waiting for termination anyway"
+  kubectl wait --for=delete pod --all -n websub --timeout="${TIMEOUT}" \
+    || warn "some websub pods still terminating after ${TIMEOUT}"
+elif [ -n "${websub_pods}" ]; then
   kubectl wait --for=delete pod --all -n websub --timeout="${TIMEOUT}" \
     || warn "some websub pods still terminating after ${TIMEOUT}"
 else
