@@ -109,12 +109,69 @@ if [ ${#WEBSUB_REPLICAS[@]} -eq 0 ]; then
   fatal "no deployments found in ns=websub. Confirm you are pointed at the right cluster: kubectl config current-context"
 fi
 
-log "Scaling down all websub deployments to 0"
-kubectl scale deployment --all --replicas=0 -n websub || warn "websub scale-down failed"
+log "Scaling down the recorded websub deployments to 0"
+# Scale only the deployments whose counts were recorded above, so every one
+# that is stopped here is restored in step 3.
+kubectl scale deployment "${!WEBSUB_REPLICAS[@]}" --replicas=0 -n websub || warn "websub scale-down failed"
 
-log "Waiting for websub pods to terminate"
-kubectl wait --for=delete pod --all -n websub --timeout="${TIMEOUT}" \
-  || warn "some websub pods still terminating after ${TIMEOUT}"
+log "Waiting for the scaled-down websub deployments' pods to terminate"
+# Wait only on pods that belong to the deployments scaled above (not `--all`,
+# which would also include Completed Job pods or StatefulSet pods that never
+# go away). Pods are matched through their owner ReplicaSet -> Deployment, so
+# this works whatever selector form (matchLabels or matchExpressions) a
+# deployment uses. Poll instead of `kubectl wait --for=delete`, which errors
+# with "no matching resources found" if the pods vanish between a check and
+# the wait. A failed query is never treated as "no pods left".
+timeout_secs() {
+  # 10# forces decimal, so "08s" is 8 seconds (not an octal error).
+  local n="${1%[smh]}"
+  n=$(( 10#${n} ))
+  case "$1" in
+    *h) echo $(( n * 3600 )) ;;
+    *m) echo $(( n * 60 )) ;;
+    *)  echo "${n}" ;;
+  esac
+}
+# Prints how many pods of the recorded websub deployments still exist;
+# returns non-zero if either query fails.
+count_websub_pods() {
+  local rs_rows pod_owners r d o n=0
+  local -A owned_rs=()
+  rs_rows=$(kubectl get rs -n websub --request-timeout=20s \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.ownerReferences[?(@.kind=="Deployment")].name}{"\n"}{end}') || return 1
+  pod_owners=$(kubectl get pods -n websub --request-timeout=20s \
+    -o jsonpath='{range .items[*]}{.metadata.ownerReferences[?(@.kind=="ReplicaSet")].name}{"\n"}{end}') || return 1
+  while read -r r d; do
+    if [ -n "${d}" ] && [ -n "${WEBSUB_REPLICAS[${d}]+x}" ]; then owned_rs["${r}"]=1; fi
+  done <<< "${rs_rows}"
+  while read -r o; do
+    if [ -n "${o}" ] && [ -n "${owned_rs[${o}]+x}" ]; then n=$(( n + 1 )); fi
+  done <<< "${pod_owners}"
+  echo "${n}"
+}
+if ! [[ "${TIMEOUT}" =~ ^[0-9]+[smh]?$ ]]; then
+  warn "TIMEOUT='${TIMEOUT}' is not a number of seconds/minutes/hours; using 300s for the websub wait"
+  wait_secs=300
+else
+  wait_secs=$(timeout_secs "${TIMEOUT}")
+fi
+deadline=$(( SECONDS + wait_secs ))
+while :; do
+  if remaining=$(count_websub_pods); then
+    if [ "${remaining}" -eq 0 ]; then
+      log "All pods of the scaled-down websub deployments are gone"
+      break
+    fi
+    status="${remaining} websub pod(s) still terminating"
+  else
+    status="could not list websub pods"
+  fi
+  if [ "${SECONDS}" -ge "${deadline}" ]; then
+    warn "${status} after ${TIMEOUT}; continuing"
+    break
+  fi
+  sleep 5
+done
 
 ##############################################################################
 # 2. Restart Kafka + Zookeeper statefulsets and kafka-ui simultaneously

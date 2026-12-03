@@ -48,9 +48,10 @@ while true; do
                 
                 if [[ -n "$new_db_host" \
                       && "$new_db_host" != "postgres-postgresql.postgres" \
-                      && "$new_db_port" =~ ^[0-9]+$ \
-                      && "$new_db_port" -ge 1 \
-                      && "$new_db_port" -le 65535 ]]; then
+                      && "$new_db_port" =~ ^[0-9]{1,5}$ \
+                      && $((10#$new_db_port)) -ge 1 \
+                      && $((10#$new_db_port)) -le 65535 ]]; then
+                    new_db_port=$((10#$new_db_port))
                     # Update the database configuration in the YAML file
                     sed -i "s/host: \"$current_db_host\"/host: \"$new_db_host\"/" values.yaml
                     sed -i "s/port: $current_db_port/port: $new_db_port/" values.yaml

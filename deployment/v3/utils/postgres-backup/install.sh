@@ -12,7 +12,9 @@ NS=postgres-backup
 CHART_VERSION=0.0.1-develop
 
 echo Create $NS namespace
-kubectl create ns $NS
+if ! kubectl get namespace "$NS" >/dev/null 2>&1; then
+  kubectl create namespace "$NS"
+fi
 
 function installing_postgres-backup() {
   helm repo update
@@ -31,7 +33,7 @@ function installing_postgres-backup() {
 
 
   echo "Please provide AWS SECRET ACCESS KEY"
-  read -s AWS_SECRET_ACCESS_KEY
+  IFS= read -r -s AWS_SECRET_ACCESS_KEY
   if [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
       echo "ERROR: AWS SECRET ACCESS KEY not Specified; EXITING;";
       exit 1;
@@ -63,7 +65,7 @@ function installing_postgres-backup() {
   fi
 
   echo "Please provide DB PASSWORD"
-  read -s DB_PASSWORD
+  IFS= read -r -s DB_PASSWORD
   if [ -z "$DB_PASSWORD" ]; then
           echo "ERROR: DB PASSWORD not Specified; EXITING;";
           exit 1;
@@ -90,15 +92,19 @@ function installing_postgres-backup() {
   fi
 
 
+  # YAML single-quoted scalars: double any embedded apostrophes
+  DB_PASSWORD_YAML=${DB_PASSWORD//\'/\'\'}
+  AWS_SECRET_ACCESS_KEY_YAML=${AWS_SECRET_ACCESS_KEY//\'/\'\'}
+
   TMPFILE=$(mktemp)
   trap "rm -f $TMPFILE" EXIT
   cat > "$TMPFILE" <<EOF
 postgresbackup:
   secrets:
     db:
-      DB_PASSWORD: "$DB_PASSWORD"
+      DB_PASSWORD: '${DB_PASSWORD_YAML}'
     s3:
-      AWS_SECRET_ACCESS_KEY: "$AWS_SECRET_ACCESS_KEY"
+      AWS_SECRET_ACCESS_KEY: '${AWS_SECRET_ACCESS_KEY_YAML}'
 EOF
 
   echo Installing postgres-backup

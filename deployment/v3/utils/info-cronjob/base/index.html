@@ -202,11 +202,14 @@
   };
   setEnv(env);
 
-  const theme = localStorage.getItem("info-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  // localStorage throws (SecurityError) when site data is blocked; never let
+  // that stop the script, or loadReport() below would never run.
+  const storedTheme = (() => { try { return localStorage.getItem("info-theme"); } catch { return null; } })();
+  const theme = storedTheme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
   document.documentElement.classList.toggle("light", theme === "light");
   $("#theme").onclick = () => {
     const light = document.documentElement.classList.toggle("light");
-    localStorage.setItem("info-theme", light ? "light" : "dark");
+    try { localStorage.setItem("info-theme", light ? "light" : "dark"); } catch { /* not persisted */ }
   };
 
   const params = new URLSearchParams(location.hash.slice(1));
@@ -287,10 +290,10 @@
     const count = (st) => st === "all" ? W.length : st === "floating" ? W.filter((w) => w.floating).length : W.filter((w) => w.status === st).length;
     const uniq = new Set(W.flatMap((w) => w.allImages)).size;
     const cards = [
-      `<div class="stat" style="--c:var(--accent2)" data-ns><div class="k">Namespaces</div><div class="v">${data.namespaces.length}</div></div>`,
+      `<div class="stat" style="--c:var(--accent2)" data-ns role="button" tabindex="0"><div class="k">Namespaces</div><div class="v">${data.namespaces.length}</div></div>`,
       ...Object.entries(STATUS).map(([k, s]) =>
-        `<div class="stat ${state.status === k ? "active" : ""}" style="--c:${s.color}" data-status="${k}"><div class="k">${s.label}</div><div class="v">${count(k)}</div></div>`),
-      `<div class="stat" style="--c:var(--info)" data-img><div class="k">Unique images</div><div class="v">${uniq}</div></div>`,
+        `<div class="stat ${state.status === k ? "active" : ""}" style="--c:${s.color}" data-status="${k}" role="button" tabindex="0" aria-pressed="${state.status === k}"><div class="k">${s.label}</div><div class="v">${count(k)}</div></div>`),
+      `<div class="stat" style="--c:var(--info)" data-img role="button" tabindex="0"><div class="k">Unique images</div><div class="v">${uniq}</div></div>`,
     ];
     $("#stats").innerHTML = cards.join("");
     $("#stats").querySelectorAll("[data-status]").forEach((el) => el.onclick = () => {
@@ -303,7 +306,7 @@
   function renderKinds() {
     const counts = Object.fromEntries(KINDS.map((k) => [k, data.workloads.filter((w) => w.kind === k).length]));
     $("#kinds").innerHTML = ["all", ...KINDS].map((k) =>
-      `<span class="chip ${state.kind === k ? "on" : ""}" data-k="${k}">${k === "all" ? "All kinds" : k} ${k === "all" ? "" : `<b>${counts[k]}</b>`}</span>`).join("");
+      `<span class="chip ${state.kind === k ? "on" : ""}" data-k="${k}" role="button" tabindex="0" aria-pressed="${state.kind === k}">${k === "all" ? "All kinds" : k} ${k === "all" ? "" : `<b>${counts[k]}</b>`}</span>`).join("");
     $("#kinds").querySelectorAll(".chip").forEach((el) => el.onclick = () => { state.kind = el.dataset.k; render(); });
   }
 
@@ -341,7 +344,7 @@
       const bad = problems(ns);
       return `<div class="ns ${state.collapsed ? "collapsed" : ""}" style="animation-delay:${Math.min(i, 20) * 15}ms">
         <div class="bar">${seg}</div>
-        <div class="ns-head"><span class="caret">▾</span><span class="name">${hl(ns)}</span>
+        <div class="ns-head" role="button" tabindex="0" aria-expanded="${!state.collapsed}"><span class="caret">▾</span><span class="name">${hl(ns)}</span>
           ${bad ? `<span class="pill degraded">${bad} not ready</span>` : ""}<span class="count">${n} workload${n > 1 ? "s" : ""}</span></div>
         <div class="rows">${ws.map(rowHtml).join("")}</div></div>`;
     }).join("")}</div>`;
@@ -369,6 +372,7 @@
   const empty = () => `<div class="empty"><div class="big">🔭</div>Nothing matches these filters.</div>`;
 
   function render() {
+    if (!data) return;
     saveHash();
     renderStats();
     renderKinds();
@@ -376,7 +380,7 @@
     $("#view").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === state.view));
     const list = data.workloads.filter(matches);
     $("#main").innerHTML = state.view === "img" ? renderImages(list) : renderNamespaces(list);
-    $("#main").querySelectorAll(".ns-head").forEach((h) => h.onclick = () => h.parentElement.classList.toggle("collapsed"));
+    $("#main").querySelectorAll(".ns-head").forEach((h) => h.onclick = () => h.setAttribute("aria-expanded", !h.parentElement.classList.toggle("collapsed")));
   }
 
   function toast(msg) {
@@ -390,6 +394,17 @@
     navigator.clipboard?.writeText(el.dataset.copy).then(() => toast(`Copied ${el.dataset.copy}`), () => toast(el.dataset.copy));
   });
   document.addEventListener("keydown", (e) => {
+    // Keyboard activation for the clickable cards, chips and namespace headers
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[role=button]")) {
+      e.preventDefault();
+      const el = e.target, d = el.dataset;
+      // Chips and status cards are re-created by render(); find the replacement so focus stays put.
+      const sel = d.status ? `[data-status="${CSS.escape(d.status)}"]` : d.k ? `[data-k="${CSS.escape(d.k)}"]`
+        : el.hasAttribute("data-ns") ? "[data-ns]" : el.hasAttribute("data-img") ? "[data-img]" : null;
+      el.click();
+      if (!el.isConnected && sel) document.querySelector(sel)?.focus();
+      return;
+    }
     if (e.key === "/" && document.activeElement !== $("#q")) { e.preventDefault(); $("#q").focus(); }
     if (e.key === "Escape" && document.activeElement === $("#q")) { $("#q").value = ""; state.q = ""; render(); $("#q").blur(); }
   });
@@ -407,35 +422,84 @@
     return `"${s.replace(/"/g, '""')}"`;
   }
   $("#csv").onclick = () => {
+    if (!data) return;
     const rows = [["namespace", "kind", "name", "status", "ready", "desired", "schedule", "images", "init_images"]];
     for (const w of data.workloads.filter(matches))
       rows.push([w.namespace, w.kind, w.name, w.status, w.ready ?? "", w.desired ?? "", w.schedule ?? "",
         w.images.join(" "), w.initImages.join(" ")]);
     const csv = rows.map((r) => r.map(csvCell).join(",")).join("\n");
-    const a = Object.assign(document.createElement("a"), {
-      href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: `${env}-workloads.csv` });
-    a.click(); URL.revokeObjectURL(a.href);
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: `${env}-workloads.csv` });
+    // Firefox/Safari cancel the download if the anchor is detached or the blob
+    // URL is revoked synchronously, so attach it and revoke on the next tick.
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); });
   };
 
-  // Upper bound on how long between collector runs, from a 5-field cron expression.
+  // Upper bound on how long after `fromMs` (the report time) the next collector run should
+  // have happened, from a 5-field cron expression (evaluated in UTC, like the CronJob default).
   // Falls back to 26h (daily + margin) when the schedule is missing or unparseable.
-  function staleAfterMs(schedule) {
+  function staleAfterMs(schedule, fromMs = Date.now()) {
     const parts = String(schedule || "").trim().split(/\s+/);
     if (parts.length !== 5) return 26 * 3600 * 1000;
-    const [min, hour, dom, mon, dow] = parts;
+    // Treat "*/1" and full ranges as "*". Day-of-month and day-of-week are combined with OR
+    // when both are restricted, so a full range in either one means "every day": e.g.
+    // "0 2 1 * 0-6" runs daily, so both become "*" (not just the full one).
+    const norm = (f, ...full) => (f === "*/1" || full.includes(f) ? "*" : f);
+    let [min, hour, dom, mon, dow] = [norm(parts[0], "0-59"), norm(parts[1], "0-23"), norm(parts[2], "1-31"),
+      norm(parts[3], "1-12"), norm(parts[4], "0-6", "0-7", "1-7")];
+    const restricted = (f) => !f.startsWith("*");
+    if (restricted(parts[2]) && restricted(parts[4]) && (dom === "*" || dow === "*")) dom = dow = "*";
     const isStar = (f) => f === "*";
     const step = (f) => { const m = /^\*\/(\d+)$/.exec(f); return m ? +m[1] : null; };
-    if (!isStar(dow) || step(dow)) return 8 * 86400 * 1000; // weekly-ish
-    if (!isStar(dom) || step(dom) || !isStar(mon) || step(mon)) return 40 * 86400 * 1000; // monthly-ish
-    if (step(hour)) return (step(hour) + 2) * 3600 * 1000;
-    if (!isStar(hour)) return 26 * 3600 * 1000; // once a day
-    if (step(min)) return (step(min) + 5) * 60 * 1000;
-    if (!isStar(min)) return 70 * 60 * 1000; // once an hour
-    return 15 * 60 * 1000;
+    // Specific month and day: runs once per year, or every N months.
+    if (!isStar(mon) && !isStar(dom) && !step(dom) && isStar(dow)) {
+      if (step(mon)) return (step(mon) * 31 + 5) * 86400 * 1000;
+      return 370 * 86400 * 1000;
+    }
+    let base;
+    if (!isStar(dow)) base = 8 * 86400 * 1000; // weekly-ish
+    else if (step(dom)) base = (step(dom) + 1) * 86400 * 1000; // every N days
+    else if (!isStar(dom)) base = 40 * 86400 * 1000; // monthly
+    else if (step(hour)) base = (step(hour) + 2) * 3600 * 1000;
+    else if (!isStar(hour)) base = 26 * 3600 * 1000; // once a day
+    else if (step(min)) base = (step(min) + 5) * 60 * 1000;
+    else if (!isStar(min)) base = 70 * 60 * 1000; // once an hour
+    else base = 15 * 60 * 1000;
+    // Only some months allowed (e.g. "0 2 * 6 *" runs daily in June only): if the expected
+    // next run falls in a month that is not allowed, it actually happens in the next allowed
+    // month, so extend the limit across that gap instead of warning in between.
+    const months = isStar(mon) ? null : allowedMonths(mon);
+    if (!months) return base;
+    let due = new Date(fromMs + base);
+    for (let i = 0; i < 12 && !months.has(due.getUTCMonth() + 1); i++) {
+      due = new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 1) + base);
+    }
+    return due.getTime() - fromMs;
+  }
+
+  // Months (1-12) matched by a cron month field such as "6", "3-5", "*/3", "1-9/2", "JAN,JUL".
+  // Returns null (treated as every month) when the field cannot be parsed.
+  function allowedMonths(field) {
+    const names = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+    const num = (x) => names[x.toUpperCase()] ?? (/^\d+$/.test(x) ? +x : NaN);
+    const set = new Set();
+    for (const item of field.split(",")) {
+      const m = /^(\*|[^-/]+(?:-[^-/]+)?)(?:\/(\d+))?$/.exec(item);
+      if (!m) return null;
+      let [lo, hi] = m[1] === "*" ? [1, 12] : m[1].split("-").map(num);
+      if (hi === undefined) hi = m[2] ? 12 : lo;
+      const by = m[2] ? +m[2] : 1;
+      if (!(lo >= 1 && hi <= 12 && lo <= hi && by >= 1)) return null;
+      for (let v = lo; v <= hi; v += by) set.add(v);
+    }
+    return set.size ? set : null;
   }
 
   function showUpdated(refreshError) {
-    const limit = staleAfterMs(data.collectorSchedule);
+    const limit = staleAfterMs(data.collectorSchedule, Date.parse(data.generatedAt));
     const age = Date.now() - new Date(data.generatedAt);
     const stale = age > limit;
     $("#pulse").classList.toggle("stale", stale || !!refreshError);
@@ -448,6 +512,7 @@
     fetch("/info/info.json", { cache: "no-cache" })
       .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
       .then((d) => {
+        if (data && Date.parse(d.generatedAt) < Date.parse(data.generatedAt)) return showUpdated();
         if (data && d.generatedAt === data.generatedAt) return showUpdated();
         d.workloads.forEach((w) => {
           w.status = statusOf(w);

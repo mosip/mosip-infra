@@ -82,8 +82,14 @@ function read_settings() {
       exit 1
     fi
   fi
-  if ! [[ "$ENV_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
-    echo "ERROR: ENV_NAME '$ENV_NAME' must be non-empty and contain only letters, digits, '.', '_' or '-'; EXITING;"
+  if [ -z "$ENV_NAME" ]; then
+    echo "ERROR: ENV_NAME must be non-empty; EXITING;"
+    exit 1
+  fi
+  # Any display name is fine, but control characters (newline, tab, ...) would
+  # break the rendered YAML.
+  if [[ "$ENV_NAME" =~ [[:cntrl:]] ]]; then
+    echo "ERROR: ENV_NAME must not contain control characters such as newlines or tabs; EXITING;"
     exit 1
   fi
   if [ -z "$CLUSTER_NAME" ]; then
@@ -197,6 +203,26 @@ function confirm_uninstall_helm() {
 
 function installing_info_cronjob() {
   read_settings
+  # helm is only needed to remove the old 'info' Helm release. Without helm,
+  # look for that release's storage objects (owner=helm, name=info) directly:
+  # stop only if one exists, so fresh clusters can still install without helm.
+  # A failed query is never treated as "no release".
+  if [ "$DRY_RUN" != "1" ] && ! command -v helm >/dev/null; then
+    if ns_check=$(kubectl get ns "$NS" -o name 2>&1); then
+      if ! helm_objs=$(kubectl -n $NS get secret,configmap -l owner=helm,name=info -o name); then
+        echo "ERROR: could not check namespace $NS for an old 'info' Helm release. Check cluster access, then re-run." >&2
+        exit 1
+      fi
+      if [ -n "$helm_objs" ]; then
+        echo "ERROR: the old 'info' Helm release exists in namespace $NS; helm is required to remove it first." >&2
+        exit 1
+      fi
+    elif ! grep -q NotFound <<< "$ns_check"; then
+      echo "ERROR: could not check whether namespace $NS exists: $ns_check" >&2
+      exit 1
+    fi
+    echo "helm not found; no old 'info' Helm release detected, continuing."
+  fi
 
   OVERLAY=$(mktemp -d)
   trap 'rm -rf "$OVERLAY"' EXIT
@@ -210,7 +236,12 @@ function installing_info_cronjob() {
   echo "Installing info CronJob: env=$ENV_NAME cluster=$CLUSTER_NAME schedule='$SCHEDULE' gateway=$GATEWAY image=$KUBECTL_IMAGE exclude='$EXCLUDED_NAMESPACE'"
 
   echo Create $NS namespace
-  kubectl create ns $NS --dry-run=client -o yaml | kubectl apply -f -
+  # Label the namespace only when this script creates it, to record that this
+  # utility owns it (delete.sh still removes it only when it is empty).
+  if ! kubectl get ns $NS >/dev/null 2>&1; then
+    kubectl create ns $NS
+    kubectl label ns $NS mosip.io/created-by=info-cronjob --overwrite
+  fi
 
   echo Istio label
   kubectl label ns $NS istio-injection=enabled --overwrite
