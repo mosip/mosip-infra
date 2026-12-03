@@ -150,16 +150,17 @@ function configuring_keycloak_db() {
 
     read -p "Reuse this cluster's existing DB host/port config and superuser credential (postgres-setup-config / postgres-postgresql)? (Y/n): " reuse
     if [[ "$reuse" =~ ^[Yy]|^$ ]]; then
+      ./copy_cm.sh
       # Remove the copied superuser Secret on every exit path (success,
       # validation error, Job failure/timeout, Ctrl+C). Set the flag and traps
-      # *before* copying, so a failure or Ctrl+C inside copy_secrets.sh is
-      # covered too; the cleanup uses --ignore-not-found, so it is harmless if
-      # nothing was copied yet.
+      # right before copy_secrets.sh, so a failure or Ctrl+C inside it is
+      # covered too, while a copy_cm.sh failure above never touches a Secret.
+      # (copy_secrets.sh itself deletes and re-creates postgres-postgresql in
+      # this namespace, so from here on the Secret is always our copy.)
       copied_superuser_secret=true
       trap cleanup_copied_superuser_secret EXIT
       trap 'exit 130' INT
       trap 'exit 143' TERM
-      ./copy_cm.sh
       ./copy_secrets.sh
       # The in-cluster postgres chart (external/postgres/values.yaml) writes
       # mosip-database-hostname-override / -port-override, while the Ansible
@@ -194,7 +195,7 @@ function configuring_keycloak_db() {
       echo "ERROR: Invalid DB host '$DB_HOST'. Use a hostname or IP address (letters, digits, '.', '-', ':'). Aborting install."
       exit 1
     fi
-    if ! [[ "$SU_USER" =~ ^[A-Za-z0-9_.-]+$ && "$SU_SECRET_NAME" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ && "$SU_SECRET_KEY" =~ ^[-._A-Za-z0-9]+$ ]]; then
+    if ! [[ "$SU_USER" =~ ^[A-Za-z0-9_.\$-]+$ && "$SU_SECRET_NAME" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ && "$SU_SECRET_KEY" =~ ^[-._A-Za-z0-9]+$ ]]; then
       echo "ERROR: Invalid superuser name, Secret name or Secret key ('$SU_USER' / '$SU_SECRET_NAME' / '$SU_SECRET_KEY'). Aborting install."
       exit 1
     fi
@@ -256,27 +257,33 @@ function configuring_keycloak_db() {
     job_state=""
     waiting_reason=""
     pull_error_since=""
-    waited=0
-    while [ "$waited" -lt "$DB_INIT_TIMEOUT" ]; do
-      if [ "$(kubectl get job keycloak-db-init -n $NS -o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' 2>/dev/null)" = "True" ]; then
-        job_state=complete; break
-      fi
-      if [ "$(kubectl get job keycloak-db-init -n $NS -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' 2>/dev/null)" = "True" ]; then
-        job_state=failed; break
-      fi
-      waiting_reason=$(kubectl get pods -n $NS -l job-name=keycloak-db-init \
+    # Deadline on elapsed wall-clock time (bash $SECONDS), so the time spent in
+    # the kubectl queries counts too. Each query is capped with
+    # --request-timeout, and the status is always checked once more after the
+    # last sleep, so a Job that finishes right at the deadline is not reported
+    # as timed out.
+    deadline=$((SECONDS + DB_INIT_TIMEOUT))
+    while :; do
+      job_conditions=$(kubectl get job keycloak-db-init -n $NS --request-timeout=10s \
+        -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}' 2>/dev/null || true)
+      case " $job_conditions " in
+        *" Complete "*) job_state=complete; break ;;
+        *" Failed "*)   job_state=failed; break ;;
+      esac
+      waiting_reason=$(kubectl get pods -n $NS -l job-name=keycloak-db-init --request-timeout=10s \
         -o jsonpath='{.items[*].status.containerStatuses[*].state.waiting.reason}' 2>/dev/null || true)
       case " $waiting_reason " in
         *" CreateContainerConfigError "*|*" CreateContainerError "*|*" InvalidImageName "*)
           job_state=stuck; break ;;
         *" ErrImagePull "*|*" ImagePullBackOff "*)
-          pull_error_since=${pull_error_since:-$waited}
-          if [ $((waited - pull_error_since)) -ge "$PULL_ERROR_GRACE" ]; then job_state=stuck; break; fi ;;
+          pull_error_since=${pull_error_since:-$SECONDS}
+          if [ $((SECONDS - pull_error_since)) -ge "$PULL_ERROR_GRACE" ]; then job_state=stuck; break; fi ;;
         *)
           pull_error_since="" ;;
       esac
-      sleep 5
-      waited=$((waited + 5))
+      remaining=$((deadline - SECONDS))
+      [ "$remaining" -gt 0 ] || break
+      sleep $(( remaining < 5 ? remaining : 5 ))
     done
 
     if [ "$job_state" != "complete" ]; then

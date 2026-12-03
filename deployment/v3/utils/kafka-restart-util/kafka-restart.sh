@@ -115,26 +115,40 @@ log "Scaling down the recorded websub deployments to 0"
 kubectl scale deployment "${!WEBSUB_REPLICAS[@]}" --replicas=0 -n websub || warn "websub scale-down failed"
 
 log "Waiting for the scaled-down websub deployments' pods to terminate"
-# Wait only on pods selected by the deployments scaled above (not `--all`,
+# Wait only on pods that belong to the deployments scaled above (not `--all`,
 # which would also include Completed Job pods or StatefulSet pods that never
-# go away). Poll instead of `kubectl wait --for=delete`, which errors with
-# "no matching resources found" if the pods vanish between a check and the
-# wait. A failed query is never treated as "no pods left".
+# go away). Pods are matched through their owner ReplicaSet -> Deployment, so
+# this works whatever selector form (matchLabels or matchExpressions) a
+# deployment uses. Poll instead of `kubectl wait --for=delete`, which errors
+# with "no matching resources found" if the pods vanish between a check and
+# the wait. A failed query is never treated as "no pods left".
 timeout_secs() {
+  # 10# forces decimal, so "08s" is 8 seconds (not an octal error).
+  local n="${1%[smh]}"
+  n=$(( 10#${n} ))
   case "$1" in
-    *h) echo $(( ${1%h} * 3600 )) ;;
-    *m) echo $(( ${1%m} * 60 )) ;;
-    *s) echo "${1%s}" ;;
-    *)  echo "$1" ;;
+    *h) echo $(( n * 3600 )) ;;
+    *m) echo $(( n * 60 )) ;;
+    *)  echo "${n}" ;;
   esac
 }
-websub_selectors=()
-for dep in "${!WEBSUB_REPLICAS[@]}"; do
-  sel=$(kubectl get deployment "${dep}" -n websub \
-        -o go-template='{{range $k, $v := .spec.selector.matchLabels}}{{$k}}={{$v}},{{end}}' 2>/dev/null) \
-    || { warn "could not read the pod selector of websub deployment ${dep}"; continue; }
-  [ -n "${sel}" ] && websub_selectors+=("${sel%,}")
-done
+# Prints how many pods of the recorded websub deployments still exist;
+# returns non-zero if either query fails.
+count_websub_pods() {
+  local rs_rows pod_owners r d o n=0
+  local -A owned_rs=()
+  rs_rows=$(kubectl get rs -n websub --request-timeout=20s \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.ownerReferences[?(@.kind=="Deployment")].name}{"\n"}{end}') || return 1
+  pod_owners=$(kubectl get pods -n websub --request-timeout=20s \
+    -o jsonpath='{range .items[*]}{.metadata.ownerReferences[?(@.kind=="ReplicaSet")].name}{"\n"}{end}') || return 1
+  while read -r r d; do
+    if [ -n "${d}" ] && [ -n "${WEBSUB_REPLICAS[${d}]+x}" ]; then owned_rs["${r}"]=1; fi
+  done <<< "${rs_rows}"
+  while read -r o; do
+    if [ -n "${o}" ] && [ -n "${owned_rs[${o}]+x}" ]; then n=$(( n + 1 )); fi
+  done <<< "${pod_owners}"
+  echo "${n}"
+}
 if ! [[ "${TIMEOUT}" =~ ^[0-9]+[smh]?$ ]]; then
   warn "TIMEOUT='${TIMEOUT}' is not a number of seconds/minutes/hours; using 300s for the websub wait"
   wait_secs=300
@@ -142,28 +156,18 @@ else
   wait_secs=$(timeout_secs "${TIMEOUT}")
 fi
 deadline=$(( SECONDS + wait_secs ))
-if [ ${#websub_selectors[@]} -eq 0 ]; then
-  warn "no websub pod selectors could be read; cannot confirm the websub pods terminated"
-fi
-while [ ${#websub_selectors[@]} -gt 0 ]; do
-  remaining=0
-  query_failed=0
-  for sel in "${websub_selectors[@]}"; do
-    if ! pods=$(kubectl get pods -n websub -l "${sel}" -o name 2>/dev/null); then
-      query_failed=1; break
+while :; do
+  if remaining=$(count_websub_pods); then
+    if [ "${remaining}" -eq 0 ]; then
+      log "All pods of the scaled-down websub deployments are gone"
+      break
     fi
-    [ -n "${pods}" ] && remaining=$(( remaining + $(wc -l <<< "${pods}") ))
-  done
-  if [ "${query_failed}" -eq 0 ] && [ "${remaining}" -eq 0 ]; then
-    log "All pods of the scaled-down websub deployments are gone"
-    break
+    status="${remaining} websub pod(s) still terminating"
+  else
+    status="could not list websub pods"
   fi
   if [ "${SECONDS}" -ge "${deadline}" ]; then
-    if [ "${query_failed}" -eq 1 ]; then
-      warn "could not list websub pods; continuing after ${TIMEOUT}"
-    else
-      warn "${remaining} websub pod(s) still terminating after ${TIMEOUT}"
-    fi
+    warn "${status} after ${TIMEOUT}; continuing"
     break
   fi
   sleep 5
