@@ -12,13 +12,19 @@ function deleting_keycloak() {
       read -p "Are you sure you want to delete Keyclaok? This is DANGEROUS! (Y/n) " yn
       if [ "$yn" = "Y" ]
         then
-          # Skip releases that are not installed (e.g. keycloak-init was never
-          # run), so the remaining releases are still removed.
+          # List releases once, so a real error (wrong KUBECONFIG, cluster
+          # unreachable, RBAC, missing helm) aborts instead of being reported
+          # as "not found". Then skip only releases that are not installed
+          # (e.g. keycloak-init was never run), so the rest are still removed.
+          if ! releases=$(helm -n $NS list -q --all); then
+            echo "ERROR: could not list helm releases in $NS. Check KUBECONFIG, cluster access and helm, then re-run." >&2
+            exit 1
+          fi
           for release in keycloak keycloak-init istio-addons; do
-            if helm -n $NS status "$release" >/dev/null 2>&1; then
+            if grep -qx "$release" <<< "$releases"; then
               helm -n $NS delete "$release"
             else
-              echo "Release $release not found in $NS, skipping."
+              echo "Release $release not installed in $NS, skipping."
             fi
           done
           break

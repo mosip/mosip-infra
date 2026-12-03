@@ -6,6 +6,22 @@ if [ $# -ge 1 ] ; then
   export KUBECONFIG=$1
 fi
 
+# Fail if any `host:` / `port:` line in init_values.yaml does not hold the
+# expected value afterwards (e.g. a line in a format the sed patterns don't
+# match, such as an unquoted host or a trailing comment), instead of
+# reporting success with some entries left on the old host.
+function verify_init_values() {
+  local want_host=$1 want_port=$2 bad
+  bad=$(grep -nE '^[[:space:]]*(host|port):' init_values.yaml \
+        | grep -vE "^[0-9]+:[[:space:]]*host: \"${want_host//./\\.}\"\$" \
+        | grep -vE "^[0-9]+:[[:space:]]*port: ${want_port}\$" || true)
+  if [ -n "$bad" ]; then
+    echo "Error: these init_values.yaml lines were not updated (unexpected format). Fix them by hand and re-run:"
+    echo "$bad"
+    exit 1
+  fi
+}
+
 function initialize_db() {
   NS=postgres
   CHART_VERSION=1.3.0
@@ -32,6 +48,7 @@ function initialize_db() {
               
               # Update all port entries to container default
               sed -i 's/^\([[:space:]]*port:\) [0-9][0-9]*[[:space:]]*$/\1 5432/' init_values.yaml
+              verify_init_values "postgres-postgresql.postgres" 5432
               
               echo "✓ Updated init_values.yaml with container PostgreSQL settings"
               echo ""
@@ -88,6 +105,7 @@ function initialize_db() {
 
               # Update all port entries in init_values.yaml
               sed -i "s/^\([[:space:]]*port:\) [0-9][0-9]*[[:space:]]*\$/\1 $external_port/" init_values.yaml
+              verify_init_values "$external_host" "$external_port"
               
               echo "✓ Updated init_values.yaml with external PostgreSQL host: $external_host and port: $external_port"
               echo ""

@@ -450,9 +450,14 @@
     const isStar = (f) => f === "*";
     const step = (f) => { const m = /^\*\/(\d+)$/.exec(f); return m ? +m[1] : null; };
     if (!isStar(dow) || step(dow)) return 8 * 86400 * 1000; // weekly-ish
-    if (step(mon)) return (step(mon) * 31 + 5) * 86400 * 1000; // every N months
-    if (!isStar(mon)) return 370 * 86400 * 1000; // yearly-ish (specific month)
-    if (!isStar(dom) || step(dom) || !isStar(mon) || step(mon)) return 40 * 86400 * 1000; // monthly-ish
+    // A specific month only means "runs once per month/year" when the day is also specific;
+    // e.g. "0 2 * 6 *" runs daily in June, so it falls through to the day/hour rules.
+    if (!isStar(mon) && !isStar(dom) && !step(dom)) {
+      if (step(mon)) return (step(mon) * 31 + 5) * 86400 * 1000; // every N months
+      return 370 * 86400 * 1000; // yearly (specific month and day)
+    }
+    if (step(dom)) return (step(dom) + 1) * 86400 * 1000; // every N days
+    if (!isStar(dom)) return 40 * 86400 * 1000; // monthly
     if (step(hour)) return (step(hour) + 2) * 3600 * 1000;
     if (!isStar(hour)) return 26 * 3600 * 1000; // once a day
     if (step(min)) return (step(min) + 5) * 60 * 1000;

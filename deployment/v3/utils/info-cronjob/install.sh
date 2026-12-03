@@ -197,9 +197,15 @@ function confirm_uninstall_helm() {
 
 function installing_info_cronjob() {
   read_settings
+  # helm is only needed to remove the old 'info' Helm release. Without helm,
+  # look for that release's storage objects (owner=helm, name=info) directly:
+  # stop only if one exists, so fresh clusters can still install without helm.
   if [ "$DRY_RUN" != "1" ] && ! command -v helm >/dev/null; then
-    echo "ERROR: helm is required to check for and migrate the old info release." >&2
-    exit 1
+    if [ -n "$(kubectl -n $NS get secret,configmap -l owner=helm,name=info -o name 2>/dev/null)" ]; then
+      echo "ERROR: the old 'info' Helm release exists in namespace $NS; helm is required to remove it first." >&2
+      exit 1
+    fi
+    echo "helm not found; no old 'info' Helm release detected, continuing."
   fi
 
   OVERLAY=$(mktemp -d)
@@ -214,7 +220,12 @@ function installing_info_cronjob() {
   echo "Installing info CronJob: env=$ENV_NAME cluster=$CLUSTER_NAME schedule='$SCHEDULE' gateway=$GATEWAY image=$KUBECTL_IMAGE exclude='$EXCLUDED_NAMESPACE'"
 
   echo Create $NS namespace
-  kubectl create ns $NS --dry-run=client -o yaml | kubectl apply -f -
+  # Label the namespace only when this script creates it, so delete.sh knows
+  # it may remove the whole namespace.
+  if ! kubectl get ns $NS >/dev/null 2>&1; then
+    kubectl create ns $NS
+    kubectl label ns $NS mosip.io/created-by=info-cronjob --overwrite
+  fi
 
   echo Istio label
   kubectl label ns $NS istio-injection=enabled --overwrite
