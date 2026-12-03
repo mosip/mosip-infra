@@ -114,20 +114,60 @@ log "Scaling down the recorded websub deployments to 0"
 # that is stopped here is restored in step 3.
 kubectl scale deployment "${!WEBSUB_REPLICAS[@]}" --replicas=0 -n websub || warn "websub scale-down failed"
 
-log "Waiting for websub pods to terminate"
-# `kubectl wait --for=delete --all` exits non-zero ("no matching resources
-# found") when the pods are already gone, so only wait if any remain.
-# A failed query is not treated as "no pods": warn and fall back to the wait.
-if ! websub_pods=$(kubectl get pods -n websub -o name 2>/dev/null); then
-  warn "could not list websub pods; waiting for termination anyway"
-  kubectl wait --for=delete pod --all -n websub --timeout="${TIMEOUT}" \
-    || warn "some websub pods still terminating after ${TIMEOUT}"
-elif [ -n "${websub_pods}" ]; then
-  kubectl wait --for=delete pod --all -n websub --timeout="${TIMEOUT}" \
-    || warn "some websub pods still terminating after ${TIMEOUT}"
+log "Waiting for the scaled-down websub deployments' pods to terminate"
+# Wait only on pods selected by the deployments scaled above (not `--all`,
+# which would also include Completed Job pods or StatefulSet pods that never
+# go away). Poll instead of `kubectl wait --for=delete`, which errors with
+# "no matching resources found" if the pods vanish between a check and the
+# wait. A failed query is never treated as "no pods left".
+timeout_secs() {
+  case "$1" in
+    *h) echo $(( ${1%h} * 3600 )) ;;
+    *m) echo $(( ${1%m} * 60 )) ;;
+    *s) echo "${1%s}" ;;
+    *)  echo "$1" ;;
+  esac
+}
+websub_selectors=()
+for dep in "${!WEBSUB_REPLICAS[@]}"; do
+  sel=$(kubectl get deployment "${dep}" -n websub \
+        -o go-template='{{range $k, $v := .spec.selector.matchLabels}}{{$k}}={{$v}},{{end}}' 2>/dev/null) \
+    || { warn "could not read the pod selector of websub deployment ${dep}"; continue; }
+  [ -n "${sel}" ] && websub_selectors+=("${sel%,}")
+done
+if ! [[ "${TIMEOUT}" =~ ^[0-9]+[smh]?$ ]]; then
+  warn "TIMEOUT='${TIMEOUT}' is not a number of seconds/minutes/hours; using 300s for the websub wait"
+  wait_secs=300
 else
-  log "No websub pods left"
+  wait_secs=$(timeout_secs "${TIMEOUT}")
 fi
+deadline=$(( SECONDS + wait_secs ))
+if [ ${#websub_selectors[@]} -eq 0 ]; then
+  warn "no websub pod selectors could be read; cannot confirm the websub pods terminated"
+fi
+while [ ${#websub_selectors[@]} -gt 0 ]; do
+  remaining=0
+  query_failed=0
+  for sel in "${websub_selectors[@]}"; do
+    if ! pods=$(kubectl get pods -n websub -l "${sel}" -o name 2>/dev/null); then
+      query_failed=1; break
+    fi
+    [ -n "${pods}" ] && remaining=$(( remaining + $(wc -l <<< "${pods}") ))
+  done
+  if [ "${query_failed}" -eq 0 ] && [ "${remaining}" -eq 0 ]; then
+    log "All pods of the scaled-down websub deployments are gone"
+    break
+  fi
+  if [ "${SECONDS}" -ge "${deadline}" ]; then
+    if [ "${query_failed}" -eq 1 ]; then
+      warn "could not list websub pods; continuing after ${TIMEOUT}"
+    else
+      warn "${remaining} websub pod(s) still terminating after ${TIMEOUT}"
+    fi
+    break
+  fi
+  sleep 5
+done
 
 ##############################################################################
 # 2. Restart Kafka + Zookeeper statefulsets and kafka-ui simultaneously

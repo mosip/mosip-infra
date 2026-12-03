@@ -33,7 +33,7 @@ function installing_postgres-backup() {
 
 
   echo "Please provide AWS SECRET ACCESS KEY"
-  read -s AWS_SECRET_ACCESS_KEY
+  IFS= read -r -s AWS_SECRET_ACCESS_KEY
   if [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
       echo "ERROR: AWS SECRET ACCESS KEY not Specified; EXITING;";
       exit 1;
@@ -65,7 +65,7 @@ function installing_postgres-backup() {
   fi
 
   echo "Please provide DB PASSWORD"
-  read -s DB_PASSWORD
+  IFS= read -r -s DB_PASSWORD
   if [ -z "$DB_PASSWORD" ]; then
           echo "ERROR: DB PASSWORD not Specified; EXITING;";
           exit 1;

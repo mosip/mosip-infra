@@ -10,13 +10,25 @@ NS=info
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 function deleting_info_cronjob() {
-  read -p "Are you sure you want to delete the info CronJob, dashboard and the '$NS' namespace? (y/N) " yn || yn=""
+  read -p "Are you sure you want to delete the info CronJob and dashboard (and the '$NS' namespace if it holds nothing else)? (y/N) " yn || yn=""
   if [[ "$yn" =~ ^[Yy]$ ]]; then
-    kubectl delete -k "$DIR/base" --ignore-not-found
+    # Foreground cascade: return only once owned Jobs/Pods are gone too, so
+    # the leftover check below sees just what does not belong to us.
+    kubectl delete -k "$DIR/base" --ignore-not-found --cascade=foreground
     kubectl -n $NS delete configmap info-output --ignore-not-found
-    # install.sh creates the namespace itself; the kustomization only sets it
-    # on resources, so `delete -k` leaves it behind.
-    kubectl delete namespace $NS --ignore-not-found
+    # The kustomization does not include the namespace, so `delete -k` leaves
+    # it behind. Remove it only if install.sh created it (label) or nothing
+    # else is left in it; otherwise keep it and say what is still there.
+    if kubectl get ns $NS >/dev/null 2>&1; then
+      created_by=$(kubectl get ns $NS -o jsonpath='{.metadata.labels.mosip\.io/created-by}')
+      leftover=$(kubectl -n $NS get all,configmap,secret,pvc -o name 2>/dev/null | grep -vx 'configmap/kube-root-ca.crt' || true)
+      if [ "$created_by" = "info-cronjob" ] || [ -z "$leftover" ]; then
+        kubectl delete namespace $NS --ignore-not-found
+      else
+        echo "Keeping namespace $NS: it was not created by install.sh and still contains:"
+        echo "$leftover"
+      fi
+    fi
   else
     echo "Aborted. Nothing was deleted."
   fi

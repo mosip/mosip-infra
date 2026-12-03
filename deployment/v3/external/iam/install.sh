@@ -150,14 +150,17 @@ function configuring_keycloak_db() {
 
     read -p "Reuse this cluster's existing DB host/port config and superuser credential (postgres-setup-config / postgres-postgresql)? (Y/n): " reuse
     if [[ "$reuse" =~ ^[Yy]|^$ ]]; then
-      ./copy_cm.sh
-      ./copy_secrets.sh
-      copied_superuser_secret=true
       # Remove the copied superuser Secret on every exit path (success,
-      # validation error, Job failure/timeout, Ctrl+C), not only on success.
+      # validation error, Job failure/timeout, Ctrl+C). Set the flag and traps
+      # *before* copying, so a failure or Ctrl+C inside copy_secrets.sh is
+      # covered too; the cleanup uses --ignore-not-found, so it is harmless if
+      # nothing was copied yet.
+      copied_superuser_secret=true
       trap cleanup_copied_superuser_secret EXIT
       trap 'exit 130' INT
       trap 'exit 143' TERM
+      ./copy_cm.sh
+      ./copy_secrets.sh
       # The in-cluster postgres chart (external/postgres/values.yaml) writes
       # mosip-database-hostname-override / -port-override, while the Ansible
       # external-Postgres setup (external/postgres/ansible/postgresql-setup.yml)
@@ -182,6 +185,17 @@ function configuring_keycloak_db() {
     if [ -z "$DB_HOST" ]; then
       echo "ERROR: External DB host is empty. If reusing postgres-setup-config, it must contain"
       echo "       mosip-database-hostname-override or postgres-host. Aborting install."
+      exit 1
+    fi
+    # These values are substituted into the Job manifest with sed; anything
+    # beyond hostname/IP characters ('/', '&', quotes, spaces) would break the
+    # sed or the YAML.
+    if ! [[ "$DB_HOST" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+      echo "ERROR: Invalid DB host '$DB_HOST'. Use a hostname or IP address (letters, digits, '.', '-', ':'). Aborting install."
+      exit 1
+    fi
+    if ! [[ "$SU_USER" =~ ^[A-Za-z0-9_.-]+$ && "$SU_SECRET_NAME" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ && "$SU_SECRET_KEY" =~ ^[-._A-Za-z0-9]+$ ]]; then
+      echo "ERROR: Invalid superuser name, Secret name or Secret key ('$SU_USER' / '$SU_SECRET_NAME' / '$SU_SECRET_KEY'). Aborting install."
       exit 1
     fi
     if ! [[ "$DB_PORT" =~ ^[0-9]{1,5}$ ]] || [ $((10#$DB_PORT)) -lt 1 ] || [ $((10#$DB_PORT)) -gt 65535 ]; then
@@ -228,8 +242,20 @@ function configuring_keycloak_db() {
     # running (and later succeed) when the script gave up. Only an actual
     # Failed Job -- or a very long overall timeout -- aborts the install.
     DB_INIT_TIMEOUT=${KEYCLOAK_DB_INIT_TIMEOUT:-900}
+    if ! [[ "$DB_INIT_TIMEOUT" =~ ^[0-9]+$ ]] || [ "$DB_INIT_TIMEOUT" -lt 1 ]; then
+      echo "ERROR: KEYCLOAK_DB_INIT_TIMEOUT must be a whole number of seconds (got '$DB_INIT_TIMEOUT'). Aborting install."
+      exit 1
+    fi
+    # A pod stuck on a config or image error (e.g. a mistyped Secret key, or an
+    # image that cannot be pulled) never gets a Failed condition, so detect
+    # those from the container's waiting reason instead of waiting out the
+    # whole timeout. Config errors fail at once; image-pull errors get a short
+    # grace period, as they can be transient.
+    PULL_ERROR_GRACE=120
     echo "Waiting up to ${DB_INIT_TIMEOUT}s for keycloak-db-init to finish (override with KEYCLOAK_DB_INIT_TIMEOUT)..."
     job_state=""
+    waiting_reason=""
+    pull_error_since=""
     waited=0
     while [ "$waited" -lt "$DB_INIT_TIMEOUT" ]; do
       if [ "$(kubectl get job keycloak-db-init -n $NS -o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' 2>/dev/null)" = "True" ]; then
@@ -238,6 +264,17 @@ function configuring_keycloak_db() {
       if [ "$(kubectl get job keycloak-db-init -n $NS -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' 2>/dev/null)" = "True" ]; then
         job_state=failed; break
       fi
+      waiting_reason=$(kubectl get pods -n $NS -l job-name=keycloak-db-init \
+        -o jsonpath='{.items[*].status.containerStatuses[*].state.waiting.reason}' 2>/dev/null || true)
+      case " $waiting_reason " in
+        *" CreateContainerConfigError "*|*" CreateContainerError "*|*" InvalidImageName "*)
+          job_state=stuck; break ;;
+        *" ErrImagePull "*|*" ImagePullBackOff "*)
+          pull_error_since=${pull_error_since:-$waited}
+          if [ $((waited - pull_error_since)) -ge "$PULL_ERROR_GRACE" ]; then job_state=stuck; break; fi ;;
+        *)
+          pull_error_since="" ;;
+      esac
       sleep 5
       waited=$((waited + 5))
     done
@@ -245,6 +282,8 @@ function configuring_keycloak_db() {
     if [ "$job_state" != "complete" ]; then
       if [ "$job_state" = "failed" ]; then
         echo "ERROR: keycloak-db-init failed -- check 'kubectl logs -n $NS job/keycloak-db-init'."
+      elif [ "$job_state" = "stuck" ]; then
+        echo "ERROR: keycloak-db-init pod cannot start (${waiting_reason## }) -- check 'kubectl describe pod -n $NS -l job-name=keycloak-db-init'."
       else
         echo "ERROR: keycloak-db-init did not finish within ${DB_INIT_TIMEOUT}s -- check 'kubectl logs -n $NS job/keycloak-db-init'."
       fi
