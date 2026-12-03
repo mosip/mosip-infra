@@ -21,12 +21,25 @@ function deleting_info_cronjob() {
     # else is left in it; otherwise keep it and say what is still there.
     if kubectl get ns $NS >/dev/null 2>&1; then
       created_by=$(kubectl get ns $NS -o jsonpath='{.metadata.labels.mosip\.io/created-by}')
-      leftover=$(kubectl -n $NS get all,configmap,secret,pvc -o name 2>/dev/null | grep -vx 'configmap/kube-root-ca.crt' || true)
-      if [ "$created_by" = "info-cronjob" ] || [ -z "$leftover" ]; then
+      if [ "$created_by" = "info-cronjob" ]; then
         kubectl delete namespace $NS --ignore-not-found
       else
-        echo "Keeping namespace $NS: it was not created by install.sh and still contains:"
-        echo "$leftover"
+        # Not labelled (e.g. created by an older install): delete only if every
+        # namespaced resource type is empty, ignoring what Kubernetes/Istio put
+        # in every namespace (events, the default ServiceAccount, the CA
+        # ConfigMaps). If any query fails, keep the namespace.
+        if ! types=$(kubectl api-resources --namespaced=true --verbs=list -o name | grep -vE '^(events|events\.events\.k8s\.io)$' | paste -sd, -) \
+           || ! leftover=$(kubectl -n $NS get "$types" -o name --ignore-not-found); then
+          echo "Keeping namespace $NS: could not check what is left in it."
+        else
+          leftover=$(grep -vxE 'serviceaccount/default|configmap/(kube-root-ca\.crt|istio-ca-root-cert)' <<< "$leftover" || true)
+          if [ -z "$leftover" ]; then
+            kubectl delete namespace $NS --ignore-not-found
+          else
+            echo "Keeping namespace $NS: it was not created by install.sh and still contains:"
+            echo "$leftover"
+          fi
+        fi
       fi
     fi
   else

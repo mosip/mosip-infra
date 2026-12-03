@@ -438,35 +438,68 @@
     setTimeout(() => { URL.revokeObjectURL(url); a.remove(); });
   };
 
-  // Upper bound on how long between collector runs, from a 5-field cron expression.
+  // Upper bound on how long after `fromMs` (the report time) the next collector run should
+  // have happened, from a 5-field cron expression (evaluated in UTC, like the CronJob default).
   // Falls back to 26h (daily + margin) when the schedule is missing or unparseable.
-  function staleAfterMs(schedule) {
+  function staleAfterMs(schedule, fromMs = Date.now()) {
     const parts = String(schedule || "").trim().split(/\s+/);
     if (parts.length !== 5) return 26 * 3600 * 1000;
-    // Treat "*/1" and full ranges (e.g. month 1-12) as "*", so they are not mistaken for yearly/monthly schedules.
+    // Treat "*/1" and full ranges as "*". Day-of-month and day-of-week are combined with OR
+    // when both are restricted, so a full range in either one means "every day": e.g.
+    // "0 2 1 * 0-6" runs daily, so both become "*" (not just the full one).
     const norm = (f, ...full) => (f === "*/1" || full.includes(f) ? "*" : f);
-    const [min, hour, dom, mon, dow] = [norm(parts[0], "0-59"), norm(parts[1], "0-23"), norm(parts[2], "1-31"),
+    let [min, hour, dom, mon, dow] = [norm(parts[0], "0-59"), norm(parts[1], "0-23"), norm(parts[2], "1-31"),
       norm(parts[3], "1-12"), norm(parts[4], "0-6", "0-7", "1-7")];
+    const restricted = (f) => !f.startsWith("*");
+    if (restricted(parts[2]) && restricted(parts[4]) && (dom === "*" || dow === "*")) dom = dow = "*";
     const isStar = (f) => f === "*";
     const step = (f) => { const m = /^\*\/(\d+)$/.exec(f); return m ? +m[1] : null; };
-    if (!isStar(dow) || step(dow)) return 8 * 86400 * 1000; // weekly-ish
-    // A specific month only means "runs once per month/year" when the day is also specific;
-    // e.g. "0 2 * 6 *" runs daily in June, so it falls through to the day/hour rules.
-    if (!isStar(mon) && !isStar(dom) && !step(dom)) {
-      if (step(mon)) return (step(mon) * 31 + 5) * 86400 * 1000; // every N months
-      return 370 * 86400 * 1000; // yearly (specific month and day)
+    // Specific month and day: runs once per year, or every N months.
+    if (!isStar(mon) && !isStar(dom) && !step(dom) && isStar(dow)) {
+      if (step(mon)) return (step(mon) * 31 + 5) * 86400 * 1000;
+      return 370 * 86400 * 1000;
     }
-    if (step(dom)) return (step(dom) + 1) * 86400 * 1000; // every N days
-    if (!isStar(dom)) return 40 * 86400 * 1000; // monthly
-    if (step(hour)) return (step(hour) + 2) * 3600 * 1000;
-    if (!isStar(hour)) return 26 * 3600 * 1000; // once a day
-    if (step(min)) return (step(min) + 5) * 60 * 1000;
-    if (!isStar(min)) return 70 * 60 * 1000; // once an hour
-    return 15 * 60 * 1000;
+    let base;
+    if (!isStar(dow)) base = 8 * 86400 * 1000; // weekly-ish
+    else if (step(dom)) base = (step(dom) + 1) * 86400 * 1000; // every N days
+    else if (!isStar(dom)) base = 40 * 86400 * 1000; // monthly
+    else if (step(hour)) base = (step(hour) + 2) * 3600 * 1000;
+    else if (!isStar(hour)) base = 26 * 3600 * 1000; // once a day
+    else if (step(min)) base = (step(min) + 5) * 60 * 1000;
+    else if (!isStar(min)) base = 70 * 60 * 1000; // once an hour
+    else base = 15 * 60 * 1000;
+    // Only some months allowed (e.g. "0 2 * 6 *" runs daily in June only): if the expected
+    // next run falls in a month that is not allowed, it actually happens in the next allowed
+    // month, so extend the limit across that gap instead of warning in between.
+    const months = isStar(mon) ? null : allowedMonths(mon);
+    if (!months) return base;
+    let due = new Date(fromMs + base);
+    for (let i = 0; i < 12 && !months.has(due.getUTCMonth() + 1); i++) {
+      due = new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 1) + base);
+    }
+    return due.getTime() - fromMs;
+  }
+
+  // Months (1-12) matched by a cron month field such as "6", "3-5", "*/3", "1-9/2", "JAN,JUL".
+  // Returns null (treated as every month) when the field cannot be parsed.
+  function allowedMonths(field) {
+    const names = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+    const num = (x) => names[x.toUpperCase()] ?? (/^\d+$/.test(x) ? +x : NaN);
+    const set = new Set();
+    for (const item of field.split(",")) {
+      const m = /^(\*|[^-/]+(?:-[^-/]+)?)(?:\/(\d+))?$/.exec(item);
+      if (!m) return null;
+      let [lo, hi] = m[1] === "*" ? [1, 12] : m[1].split("-").map(num);
+      if (hi === undefined) hi = m[2] ? 12 : lo;
+      const by = m[2] ? +m[2] : 1;
+      if (!(lo >= 1 && hi <= 12 && lo <= hi && by >= 1)) return null;
+      for (let v = lo; v <= hi; v += by) set.add(v);
+    }
+    return set.size ? set : null;
   }
 
   function showUpdated(refreshError) {
-    const limit = staleAfterMs(data.collectorSchedule);
+    const limit = staleAfterMs(data.collectorSchedule, Date.parse(data.generatedAt));
     const age = Date.now() - new Date(data.generatedAt);
     const stale = age > limit;
     $("#pulse").classList.toggle("stale", stale || !!refreshError);
