@@ -20,25 +20,21 @@ function deleting_info_cronjob() {
     # it behind. Remove it only if install.sh created it (label) or nothing
     # else is left in it; otherwise keep it and say what is still there.
     if kubectl get ns $NS >/dev/null 2>&1; then
-      created_by=$(kubectl get ns $NS -o jsonpath='{.metadata.labels.mosip\.io/created-by}')
-      if [ "$created_by" = "info-cronjob" ]; then
-        kubectl delete namespace $NS --ignore-not-found
+      # Delete the namespace only if every namespaced resource type is empty,
+      # whoever created it: someone may have added their own resources even to
+      # a namespace install.sh created. Ignore what Kubernetes/Istio put in
+      # every namespace (events, the default ServiceAccount, the CA
+      # ConfigMaps). If any query fails, keep the namespace.
+      if ! types=$(kubectl api-resources --namespaced=true --verbs=list -o name | grep -vE '^(events|events\.events\.k8s\.io)$' | paste -sd, -) \
+         || ! leftover=$(kubectl -n $NS get "$types" -o name --ignore-not-found); then
+        echo "Keeping namespace $NS: could not check what is left in it."
       else
-        # Not labelled (e.g. created by an older install): delete only if every
-        # namespaced resource type is empty, ignoring what Kubernetes/Istio put
-        # in every namespace (events, the default ServiceAccount, the CA
-        # ConfigMaps). If any query fails, keep the namespace.
-        if ! types=$(kubectl api-resources --namespaced=true --verbs=list -o name | grep -vE '^(events|events\.events\.k8s\.io)$' | paste -sd, -) \
-           || ! leftover=$(kubectl -n $NS get "$types" -o name --ignore-not-found); then
-          echo "Keeping namespace $NS: could not check what is left in it."
+        leftover=$(grep -vxE 'serviceaccount/default|configmap/(kube-root-ca\.crt|istio-ca-root-cert)' <<< "$leftover" || true)
+        if [ -z "$leftover" ]; then
+          kubectl delete namespace $NS --ignore-not-found
         else
-          leftover=$(grep -vxE 'serviceaccount/default|configmap/(kube-root-ca\.crt|istio-ca-root-cert)' <<< "$leftover" || true)
-          if [ -z "$leftover" ]; then
-            kubectl delete namespace $NS --ignore-not-found
-          else
-            echo "Keeping namespace $NS: it was not created by install.sh and still contains:"
-            echo "$leftover"
-          fi
+          echo "Keeping namespace $NS: it still contains resources that this utility did not create:"
+          echo "$leftover"
         fi
       fi
     fi

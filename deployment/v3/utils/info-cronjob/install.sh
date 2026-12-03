@@ -86,6 +86,12 @@ function read_settings() {
     echo "ERROR: ENV_NAME must be non-empty; EXITING;"
     exit 1
   fi
+  # Any display name is fine, but control characters (newline, tab, ...) would
+  # break the rendered YAML.
+  if [[ "$ENV_NAME" =~ [[:cntrl:]] ]]; then
+    echo "ERROR: ENV_NAME must not contain control characters such as newlines or tabs; EXITING;"
+    exit 1
+  fi
   if [ -z "$CLUSTER_NAME" ]; then
     CLUSTER_NAME=${default:-$ENV_NAME}
   fi
@@ -230,8 +236,8 @@ function installing_info_cronjob() {
   echo "Installing info CronJob: env=$ENV_NAME cluster=$CLUSTER_NAME schedule='$SCHEDULE' gateway=$GATEWAY image=$KUBECTL_IMAGE exclude='$EXCLUDED_NAMESPACE'"
 
   echo Create $NS namespace
-  # Label the namespace only when this script creates it, so delete.sh knows
-  # it may remove the whole namespace.
+  # Label the namespace only when this script creates it, to record that this
+  # utility owns it (delete.sh still removes it only when it is empty).
   if ! kubectl get ns $NS >/dev/null 2>&1; then
     kubectl create ns $NS
     kubectl label ns $NS mosip.io/created-by=info-cronjob --overwrite

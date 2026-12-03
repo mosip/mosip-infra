@@ -89,8 +89,9 @@ Exit codes:
 * Permission to `scale`, `rollout restart` and `rollout status` in the
   `websub`, `kafka`, `kernel`, `ida`, `idrepo`, `pms`, `resident`, `print`,
   `digitalcard` and `regproc` namespaces
-* Permission to `get`, `list` and `watch` pods in the `websub` namespace
-  (used to wait for websub pods to terminate)
+* Permission to `get`, `list` and `watch` pods, and to `list` replicasets
+  (`replicasets.apps`), in the `websub` namespace (used to wait for the
+  scaled-down websub deployments' pods to terminate)
 * **bash 4.4 or newer.** The script uses an associative array (`declare -A`)
   to record replica counts, and relies on `${#array[@]}` being safe on an empty
   array under `set -u` — both need 4.4+. Ubuntu 20.04 and later ship 5.x;

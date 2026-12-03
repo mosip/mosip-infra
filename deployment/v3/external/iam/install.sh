@@ -230,6 +230,10 @@ function configuring_keycloak_db() {
         -e "s/__DBUSER_SECRET_NAME__/$DBUSER_SECRET_NAME/g" \
         -e "s/__DBUSER_SECRET_KEY__/$DBUSER_SECRET_KEY/g" \
         keycloak-db-init-job.yaml | kubectl apply -n $NS -f -
+    # Pods of the previous Job may still be terminating (the delete above does
+    # not wait for them) and carry the same job-name label. Select pods by this
+    # Job's UID so a leftover pod's error cannot mark the new Job as stuck.
+    JOB_UID=$(kubectl get job keycloak-db-init -n $NS -o jsonpath='{.metadata.uid}')
 
     # The Job itself is left in place either way (no auto-cleanup, no retry)
     # for inspection, same as other one-shot jobs in this repo. But the
@@ -247,6 +251,7 @@ function configuring_keycloak_db() {
       echo "ERROR: KEYCLOAK_DB_INIT_TIMEOUT must be a whole number of seconds (got '$DB_INIT_TIMEOUT'). Aborting install."
       exit 1
     fi
+    DB_INIT_TIMEOUT=$((10#$DB_INIT_TIMEOUT))   # decimal, so "08" is 8s rather than an octal error
     # A pod stuck on a config or image error (e.g. a mistyped Secret key, or an
     # image that cannot be pulled) never gets a Failed condition, so detect
     # those from the container's waiting reason instead of waiting out the
@@ -270,7 +275,7 @@ function configuring_keycloak_db() {
         *" Complete "*) job_state=complete; break ;;
         *" Failed "*)   job_state=failed; break ;;
       esac
-      waiting_reason=$(kubectl get pods -n $NS -l job-name=keycloak-db-init --request-timeout=10s \
+      waiting_reason=$(kubectl get pods -n $NS -l controller-uid="$JOB_UID" --request-timeout=10s \
         -o jsonpath='{.items[*].status.containerStatuses[*].state.waiting.reason}' 2>/dev/null || true)
       case " $waiting_reason " in
         *" CreateContainerConfigError "*|*" CreateContainerError "*|*" InvalidImageName "*)
