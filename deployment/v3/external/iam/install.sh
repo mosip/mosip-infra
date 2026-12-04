@@ -151,6 +151,18 @@ function configuring_keycloak_db() {
     read -p "Reuse this cluster's existing DB host/port config and superuser credential (postgres-setup-config / postgres-postgresql)? (Y/n): " reuse
     if [[ "$reuse" =~ ^[Yy]|^$ ]]; then
       ./copy_cm.sh
+      # copy_secrets.sh deletes and re-creates postgres-postgresql here, and
+      # the cleanup below then deletes it. Never do that to a Secret that is
+      # already in this namespace (e.g. one an operator put there): stop and
+      # let the operator decide, before anything is overwritten.
+      if kubectl get secret "$SU_SECRET_NAME" -n $NS >/dev/null 2>&1; then
+        echo "ERROR: Secret $SU_SECRET_NAME already exists in the $NS namespace."
+        echo "       The reuse option copies it from the postgres namespace and removes the copy afterwards,"
+        echo "       which would overwrite and then delete the existing Secret. Either delete it first if it is"
+        echo "       a leftover copy (kubectl -n $NS delete secret $SU_SECRET_NAME), or re-run and answer 'n'"
+        echo "       to the reuse question to use it as your own superuser Secret. Aborting install."
+        exit 1
+      fi
       # Remove the copied superuser Secret on every exit path (success,
       # validation error, Job failure/timeout, Ctrl+C). Set the flag and traps
       # right before copy_secrets.sh, so a failure or Ctrl+C inside it is
@@ -212,8 +224,10 @@ function configuring_keycloak_db() {
     DBUSER_SECRET_KEY="password"
     if ! kubectl get secret "$DBUSER_SECRET_NAME" -n $NS >/dev/null 2>&1; then
       KC_DB_PWD=$(openssl rand -base64 24)
-      kubectl create secret generic "$DBUSER_SECRET_NAME" -n $NS \
-        --from-literal="$DBUSER_SECRET_KEY=$KC_DB_PWD"
+      # Pass the password on stdin (printf adds no trailing newline), so it never
+      # appears in kubectl's process arguments.
+      printf '%s' "$KC_DB_PWD" | kubectl create secret generic "$DBUSER_SECRET_NAME" -n $NS \
+        --from-file="$DBUSER_SECRET_KEY=/dev/stdin"
     else
       echo "Secret $DBUSER_SECRET_NAME already exists in $NS, reusing it as-is."
     fi

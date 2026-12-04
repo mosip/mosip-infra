@@ -7,12 +7,17 @@
 #
 # Usage:
 #   ./kafka-restart.sh              # default 300s wait per rollout
-#   TIMEOUT=600s ./kafka-restart.sh # custom wait time
+#   TIMEOUT=600s ./kafka-restart.sh # custom wait time (a bare 600 also means seconds)
 #
 
 set -u   # intentionally NOT using -e, so a failed step never kills the script
 
 TIMEOUT="${TIMEOUT:-300s}"
+# A bare number (e.g. TIMEOUT=600) means seconds. kubectl rollout status needs
+# a unit, so add it here, before anything is changed in the cluster.
+if [[ "${TIMEOUT}" =~ ^[0-9]+$ ]]; then
+  TIMEOUT="$(( 10#${TIMEOUT} ))s"
+fi
 
 WARNINGS=()
 

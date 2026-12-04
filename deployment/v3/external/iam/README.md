@@ -39,11 +39,27 @@ The Job only creates an empty database, role, and grants -- it does not copy any
 
 ### Migration from bundled PostgreSQL
 Before selecting external PostgreSQL for an existing Keycloak installation:
-1. Export the bundled Keycloak PostgreSQL database.
-2. Restore the export into the target external `bitnami_keycloak` database.
-3. Validate the restored Keycloak schema and required realm data.
-4. Remove the existing Keycloak release with `./delete.sh` (`install.sh` uses `helm install` and fails if the `keycloak` release already exists).
-5. Run `install.sh` with external PostgreSQL only after validation succeeds.
+1. Stop Keycloak so nothing writes to the database during the move, but keep the bundled PostgreSQL running for the export. Keep Keycloak stopped until step 7; any change made after the export (for example a password reset) would otherwise be lost.
+   ```
+   kubectl -n keycloak scale statefulset keycloak --replicas=0
+   ```
+2. Export the bundled Keycloak PostgreSQL database (custom format), e.g.:
+   ```
+   kubectl -n keycloak exec keycloak-postgresql-0 -- \
+     bash -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U bn_keycloak -d bitnami_keycloak -Fc' > keycloak.dump
+   ```
+3. On the external server, create the `bn_keycloak` role and an empty `bitnami_keycloak` database owned by it, as a superuser. The restore needs the role to exist; `install.sh` later sets the role's password from the `keycloak-db-credentials` Secret.
+   ```
+   CREATE ROLE bn_keycloak LOGIN;
+   CREATE DATABASE bitnami_keycloak OWNER bn_keycloak ENCODING 'UTF8';
+   ```
+4. Restore the export as a superuser, making `bn_keycloak` the owner of every restored object (Keycloak must own its tables to run schema upgrades):
+   ```
+   pg_restore -h <external-host> -p <port> -U postgres -d bitnami_keycloak --no-owner --role=bn_keycloak keycloak.dump
+   ```
+5. Validate the restored Keycloak schema and required realm data.
+6. Remove the existing Keycloak release with `./delete.sh` (`install.sh` uses `helm install` and fails if the `keycloak` release already exists).
+7. Run `install.sh` with external PostgreSQL only after validation succeeds. This starts Keycloak again, now on the external database.
 
 ## Existing Keycloak
 * In case you have not installed Keycloak by above method, and already have an instance running, make sure Kubernetes configmap and secret is created in namespace `keycloak` as expected in [keycloak-init](https://github.com/mosip/mosip-helm/blob/develop/charts/keycloak-init/values.yaml):
