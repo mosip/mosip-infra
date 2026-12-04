@@ -60,7 +60,7 @@ function installing_prereg() {
   helm -n $NS install prereg-batchjob mosip/prereg-batchjob --version $CHART_VERSION
 
   echo Installing prereg-ui
-  helm -n $NS install prereg-ui mosip/prereg-ui --set "prereg.apiHost=$PREREG_HOST" --version $UI_CHART_VERSION
+  helm -n $NS install prereg-ui mosip/prereg-ui --set "prereg.apiHost=$FINAL_PREREG_HOST" --version $UI_CHART_VERSION
 
   echo Installing prereg rate-control Envoyfilter
   kubectl apply -n $NS -f rate-control-envoyfilter.yaml
