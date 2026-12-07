@@ -10,6 +10,33 @@ The chart here installs a regclient downloader accessed over an http URL.
 ```sh
 ./install.sh
 ```
+* `install.sh` asks for `regclient.lastUpdated` (see below). Press Enter to use the default (current date/time on the operator machine) or enter a value in `yyyyMMddHHmmss` format. Invalid values are rejected (after a few attempts the script exits).
+* If the same `regclient.version` is already deployed, the existing `lastUpdated` is kept. To override it (fix a typo, or backdate to force an update), set `REGCLIENT_LAST_UPDATED=yyyyMMddHHmmss` before running `install.sh`.
+* Non-interactive / CI runs: set `REGCLIENT_LAST_UPDATED=yyyyMMddHHmmss`, or let the script use the default (now, or the stored date on same-version redeploy) when stdin is not a TTY.
+
+## regclient.lastUpdated
+`regclient.lastUpdated` is published as `<lastUpdated>` in `/registration-client/maven-metadata.xml`, served to clients by the upgrade server. It is the date from which the version is considered available.
+
+Impact on `mosip.registration.softwareUpdateCheck_configured_frequency` (in `registration-default.properties`, in days):
+* When the server `<version>` differs from the client version, the client counts the days since `lastUpdated`.
+* If fewer days than `softwareUpdateCheck_configured_frequency` have passed, the operator can choose "Update later" and continue registrations.
+* Once that many days have passed, the update is forced: "Update later" is ignored and registrations (New, UIN update, Lost UIN, Correction) are blocked until the client is updated.
+
+Timezone:
+* The registration client parses the 14 digits with `Calendar.getInstance()` (each machine's **local** timezone), not UTC.
+* Treat `lastUpdated` as a **wall-clock** timestamp in the clients' timezone (usually the country's civil time). The install default is `date +%Y%m%d%H%M%S` on the operator machine; run the install from a host in the same timezone as the clients, or enter the intended local wall-clock value explicitly.
+
+Choosing the value:
+* Use the date from which clients are expected to start updating, normally the deployment date (the default). Operators then get the full `softwareUpdateCheck_configured_frequency` days of grace.
+* An older date shortens the grace period. A date older than `softwareUpdateCheck_configured_frequency` days forces the update immediately. A country can use this deliberately for a mandatory update.
+* Do not leave it hard-coded or very old, or every client is forced to update at once. Redeploying the same version must not change it, otherwise the grace period restarts. `install.sh` preserves it for you (override with `REGCLIENT_LAST_UPDATED`).
+* `regclient.version` in `values.yaml` must exactly match the client build version (e.g. `1.3.0` vs `1.3.0-SNAPSHOT`). Any mismatch is treated as an update.
+* **First install:** the chart fails if `regclient.lastUpdated` is empty or not exactly 14 digits. Use `--set-string regclient.lastUpdated=20260101000000`. In a values file, quote it (`lastUpdated: "20260101000000"`); an unquoted number is rendered in scientific notation and is rejected.
+* **Same-version upgrade without the value:** the chart reuses `<lastUpdated>` from the existing ConfigMap (via Helm `lookup`) only when `regclient.version` is unchanged. A version change requires an explicit `lastUpdated`. Fresh installs and `helm template` without a cluster still require the value.
+* Deployments done with older charts carry the legacy value `20200729125958`. The chart and `install.sh` reject that value and require a new date.
+* Chart version stays `0.0.1-develop` (branch convention). Consumers that install this chart for the first time must pass `regclient.lastUpdated`; upgrades can omit it.
+* The existing date is read from the release ConfigMap (label `app.kubernetes.io/instance=<release>`). If the release is deleted (`delete.sh`), it is lost and asked again on the next install.
+
 ## Restart
 * To restart registration-client.
 ```sh
@@ -30,10 +57,11 @@ If you want to add extra environment variables to the regclient docker do follow
 3. Append 'values.yaml' to the install.sh script as '-f values.yaml' to include the environmental variables to the regclient docker.
  
 ```
-helm -n $NS install regclient mosip/regclient \
+helm -n $NS upgrade --install regclient mosip/regclient \
   --set regclient.upgradeServerUrl=https://$INTERNAL_HOST \
   --set regclient.healthCheckUrl=$HEALTH_URL \
   --set regclient.hostName=$INTERNAL_HOST \
+  --set-string regclient.lastUpdated=20260301101010 \
   --set istio.host=$REGCLIENT_HOST \
   --wait \
   -f values.yaml \
