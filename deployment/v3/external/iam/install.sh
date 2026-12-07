@@ -155,7 +155,13 @@ function configuring_keycloak_db() {
       # the cleanup below then deletes it. Never do that to a Secret that is
       # already in this namespace (e.g. one an operator put there): stop and
       # let the operator decide, before anything is overwritten.
-      if kubectl get secret "$SU_SECRET_NAME" -n $NS >/dev/null 2>&1; then
+      # --ignore-not-found makes "absent" a success with empty output, so a
+      # failed lookup (API/RBAC error) is never mistaken for "no Secret".
+      if ! existing_su_secret=$(kubectl get secret "$SU_SECRET_NAME" -n $NS --ignore-not-found -o name); then
+        echo "ERROR: could not check for an existing $SU_SECRET_NAME Secret in the $NS namespace. Check cluster access, then re-run. Aborting install."
+        exit 1
+      fi
+      if [ -n "$existing_su_secret" ]; then
         echo "ERROR: Secret $SU_SECRET_NAME already exists in the $NS namespace."
         echo "       The reuse option copies it from the postgres namespace and removes the copy afterwards,"
         echo "       which would overwrite and then delete the existing Secret. Either delete it first if it is"
