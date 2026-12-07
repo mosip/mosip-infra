@@ -1,0 +1,4 @@
+regclient:
+  ## Must exactly match the registration-client build version.
+  ## lastUpdated is NOT set here; install.sh asks for it (default: now) and passes --set-string. See README.md.
+  version: 1.2.0.2

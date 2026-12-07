@@ -1,6 +1,10 @@
 #!/bin/bash
 # Installs regclient Downloader
 ## Usage: ./install.sh [kubeconfig]
+#
+# Optional env:
+#   REGCLIENT_LAST_UPDATED  If set (yyyyMMddHHmmss), used as lastUpdated without prompting.
+#                           On same-version redeploy this overrides the stored date (e.g. to backdate a force update).
 
 if [ $# -ge 1 ] ; then
   export KUBECONFIG=$1
@@ -8,9 +12,80 @@ fi
 
 NS=regclient
 CHART_VERSION=12.0.3
+RELEASE_NAME=regclient
 
 echo Create $NS namespace
 kubectl create ns $NS
+
+# Value hard-coded by older charts; it must never be carried over on redeploy (it forces every update).
+LEGACY_LAST_UPDATED=20200729125958
+
+# Reads the regclient.version configured in values.yaml (if present)
+function get_values_version() {
+  if [[ ! -f values.yaml ]]; then
+    return 0
+  fi
+  awk '/^regclient:/ {r=1; next} r && /^[^[:space:]#]/ {r=0} r && /^[[:space:]]+version:/ {gsub(/["'\''\r]/, "", $2); print $2; exit}' values.yaml
+}
+
+# Validates a yyyyMMddHHmmss timestamp without GNU/BSD-specific date flags.
+function is_valid_last_updated() {
+  local v=$1
+  # Also reject the legacy hard-coded chart value so the prompt can retry before Helm fails.
+  [[ "$v" =~ ^[0-9]{14}$ && "$v" != "$LEGACY_LAST_UPDATED" ]] || return 1
+  local y=$((10#${v:0:4})) m=$((10#${v:4:2})) d=$((10#${v:6:2}))
+  local H=$((10#${v:8:2})) M=$((10#${v:10:2})) S=$((10#${v:12:2}))
+  (( y >= 1970 && m >= 1 && m <= 12 && d >= 1 && H <= 23 && M <= 59 && S <= 59 )) || return 1
+  local mdays=(0 31 28 31 30 31 30 31 31 30 31 30 31)
+  if (( m == 2 )) && (( (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) )); then
+    mdays[2]=29
+  fi
+  (( d <= mdays[m] ))
+}
+
+# Prompts for lastUpdated. Uses DEFAULT when the user presses Enter, REGCLIENT_LAST_UPDATED when set,
+# or DEFAULT on non-interactive stdin / EOF. Exits after too many invalid attempts.
+function prompt_last_updated() {
+  local version=$1
+  local default=$2
+  local attempt=0
+  local max_attempts=5
+  local input=""
+
+  if [[ -n "${REGCLIENT_LAST_UPDATED:-}" ]]; then
+    if is_valid_last_updated "$REGCLIENT_LAST_UPDATED"; then
+      LAST_UPDATED=$REGCLIENT_LAST_UPDATED
+      echo "Using REGCLIENT_LAST_UPDATED=$LAST_UPDATED"
+      return 0
+    fi
+    echo "ERROR: REGCLIENT_LAST_UPDATED='$REGCLIENT_LAST_UPDATED' is not a valid yyyyMMddHHmmss date; EXITING."
+    exit 1
+  fi
+
+  if [[ ! -t 0 ]]; then
+    LAST_UPDATED=$default
+    echo "Non-interactive stdin; using lastUpdated=$LAST_UPDATED"
+    return 0
+  fi
+
+  while (( attempt < max_attempts )); do
+    attempt=$((attempt + 1))
+    input=""
+    if ! read -r -p "Enter lastUpdated (yyyyMMddHHmmss, client local wall-clock) for version $version [$default]: " input; then
+      LAST_UPDATED=$default
+      echo
+      echo "No input (EOF); using lastUpdated=$LAST_UPDATED"
+      return 0
+    fi
+    LAST_UPDATED=${input:-$default}
+    if is_valid_last_updated "$LAST_UPDATED"; then
+      return 0
+    fi
+    echo "Invalid value. Expected a valid date in yyyyMMddHHmmss format (14 digits), not the legacy 20200729125958. Attempt $attempt/$max_attempts."
+  done
+  echo "ERROR: too many invalid lastUpdated attempts; EXITING."
+  exit 1
+}
 
 function installing_regclient() {
   echo Istio label
@@ -25,11 +100,55 @@ function installing_regclient() {
   INTERNAL_HOST=$(kubectl get cm global -o jsonpath={.data.mosip-api-internal-host})
   HEALTH_URL=https://$INTERNAL_HOST/v1/syncdata/actuator/health
 
+  VALUES_FILE_ARGS=""
+  if [[ -f values.yaml ]]; then
+    VALUES_FILE_ARGS="-f values.yaml"
+  fi
+
+  # lastUpdated is published in maven-metadata.xml and is the start date from which the client
+  # counts mosip.registration.softwareUpdateCheck_configured_frequency days before forcing the update.
+  # The client parses the 14 digits with Calendar.getInstance() (each machine's local timezone).
+  if ! CURRENT_METADATA=$(kubectl -n "$NS" get cm -l "app.kubernetes.io/instance=${RELEASE_NAME}" -o jsonpath='{range .items[*]}{.data.maven-metadata\.xml}{end}'); then
+    echo "ERROR: cannot read deployed regclient ConfigMap metadata; EXITING." >&2
+    exit 1
+  fi
+  if [[ -z "$CURRENT_METADATA" ]]; then
+    if ! CURRENT_METADATA=$(kubectl -n "$NS" get cm "$RELEASE_NAME" --ignore-not-found -o jsonpath='{.data.maven-metadata\.xml}'); then
+      echo "ERROR: cannot read deployed regclient ConfigMap metadata; EXITING." >&2
+      exit 1
+    fi
+  fi
+  CURRENT_VERSION=$(echo "$CURRENT_METADATA" | sed -n 's:.*<version>\(.*\)</version>.*:\1:p' | head -1)
+  CURRENT_LAST_UPDATED=$(echo "$CURRENT_METADATA" | sed -n 's:.*<lastUpdated>\([0-9]*\)</lastUpdated>.*:\1:p' | head -1)
+
+  NEW_VERSION=$(get_values_version)
+  if [[ -z "$NEW_VERSION" ]]; then
+    NEW_VERSION=$CURRENT_VERSION
+  fi
+  if [[ -z "$NEW_VERSION" ]]; then
+    NEW_VERSION="(new install)"
+  fi
+
+  if [[ -n "$CURRENT_VERSION" && "$CURRENT_VERSION" == "$NEW_VERSION" && "$CURRENT_LAST_UPDATED" != "$LEGACY_LAST_UPDATED" ]] && is_valid_last_updated "$CURRENT_LAST_UPDATED"; then
+    if [[ -n "${REGCLIENT_LAST_UPDATED:-}" ]]; then
+      prompt_last_updated "$NEW_VERSION" "$CURRENT_LAST_UPDATED"
+    else
+      LAST_UPDATED=$CURRENT_LAST_UPDATED
+      echo "Version $NEW_VERSION is already deployed; keeping existing lastUpdated=$LAST_UPDATED"
+      echo "(Set REGCLIENT_LAST_UPDATED to override, e.g. to backdate and force the update.)"
+    fi
+  else
+    DEFAULT_LAST_UPDATED=$(date +%Y%m%d%H%M%S)
+    prompt_last_updated "$NEW_VERSION" "$DEFAULT_LAST_UPDATED"
+  fi
+
   echo Installing reg client downloader. This may take a few minutes ..
-  helm -n $NS install regclient mosip/regclient \
+  helm -n $NS upgrade --install $RELEASE_NAME mosip/regclient \
+    $VALUES_FILE_ARGS \
     --set regclient.upgradeServerUrl=https://$REGCLIENT_HOST \
     --set regclient.healthCheckUrl=$HEALTH_URL \
     --set regclient.hostName=$INTERNAL_HOST \
+    --set-string regclient.lastUpdated="$LAST_UPDATED" \
     --set istio.host=$REGCLIENT_HOST \
     --wait \
     --version $CHART_VERSION
