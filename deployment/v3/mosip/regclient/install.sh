@@ -20,12 +20,71 @@ kubectl create ns $NS
 # Value hard-coded by older charts; it must never be carried over on redeploy (it forces every update).
 LEGACY_LAST_UPDATED=20200729125958
 
-# Reads the regclient.version configured in values.yaml (if present)
-function get_values_version() {
-  if [[ ! -f values.yaml ]]; then
+# Reads .regclient.version from a YAML file (block/flow mappings and tagged scalars).
+# Requires yq v4 or python3 with PyYAML. Exits if the file cannot be parsed.
+function yaml_get_regclient_version() {
+  local file=$1
+  local out=""
+  if command -v yq >/dev/null 2>&1; then
+    if ! out=$(yq eval -r '.regclient.version // ""' "$file" 2>/dev/null); then
+      echo "ERROR: cannot parse $file as YAML; EXITING." >&2
+      exit 1
+    fi
+    [[ "$out" == "null" ]] && out=""
+    printf '%s' "$out"
     return 0
   fi
-  awk '/^regclient:/ {r=1; next} r && /^[^[:space:]#]/ {r=0} r && /^[[:space:]]+version:/ {gsub(/["'\''\r]/, "", $2); print $2; exit}' values.yaml
+  if python3 -c 'import yaml' >/dev/null 2>&1; then
+    out=$(python3 - "$file" <<'PY'
+import sys
+import yaml
+path = sys.argv[1]
+try:
+    with open(path) as fh:
+        data = yaml.safe_load(fh)
+except Exception as exc:
+    print(f"ERROR: cannot parse {path}: {exc}", file=sys.stderr)
+    sys.exit(1)
+if data is None:
+    print("")
+    sys.exit(0)
+if not isinstance(data, dict):
+    print(f"ERROR: {path} root must be a mapping; EXITING.", file=sys.stderr)
+    sys.exit(1)
+reg = data.get("regclient")
+if reg is None:
+    print("")
+    sys.exit(0)
+if not isinstance(reg, dict):
+    print(f"ERROR: regclient in {path} must be a mapping; EXITING.", file=sys.stderr)
+    sys.exit(1)
+version = reg.get("version")
+print("" if version is None else str(version))
+PY
+) || exit 1
+    printf '%s' "$out"
+    return 0
+  fi
+  echo "ERROR: parsing $file requires yq (v4) or python3 with PyYAML; EXITING." >&2
+  exit 1
+}
+
+# Target version Helm will deploy: chart default, overridden by values.yaml when present.
+# Does not fall back to the currently deployed version.
+function resolve_target_regclient_version() {
+  local version="" override="" tmp
+  tmp=$(mktemp)
+  if helm show values mosip/regclient --version "$CHART_VERSION" >"$tmp" 2>/dev/null; then
+    version=$(yaml_get_regclient_version "$tmp")
+  fi
+  rm -f "$tmp"
+  if [[ -f values.yaml ]]; then
+    override=$(yaml_get_regclient_version values.yaml)
+    if [[ -n "$override" ]]; then
+      version=$override
+    fi
+  fi
+  printf '%s' "$version"
 }
 
 # Validates a yyyyMMddHHmmss timestamp without GNU/BSD-specific date flags.
@@ -123,18 +182,14 @@ function installing_regclient() {
   CURRENT_VERSION=$(echo "$CURRENT_METADATA" | sed -n 's:.*<version>\(.*\)</version>.*:\1:p' | head -1)
   CURRENT_LAST_UPDATED=$(echo "$CURRENT_METADATA" | sed -n 's:.*<lastUpdated>\([0-9]*\)</lastUpdated>.*:\1:p' | head -1)
 
-  NEW_VERSION=$(get_values_version)
-  # If values.yaml has no version, fall back to the currently deployed version for same-version keep logic.
-  if [[ -z "$NEW_VERSION" ]]; then
-    NEW_VERSION=$CURRENT_VERSION
-  fi
-  if [[ -z "$NEW_VERSION" ]]; then
-    NEW_VERSION="(new install)"
-  fi
+  NEW_VERSION=$(resolve_target_regclient_version)
+  # Keep the stored date only when we know Helm will deploy the same version.
+  # If the target version is unknown, do not assume it matches CURRENT_VERSION.
+  VERSION_LABEL=${NEW_VERSION:-"(unknown version)"}
 
-  if [[ -n "$CURRENT_VERSION" && "$CURRENT_VERSION" == "$NEW_VERSION" && "$CURRENT_LAST_UPDATED" != "$LEGACY_LAST_UPDATED" ]] && is_valid_last_updated "$CURRENT_LAST_UPDATED"; then
+  if [[ -n "$NEW_VERSION" && -n "$CURRENT_VERSION" && "$CURRENT_VERSION" == "$NEW_VERSION" && "$CURRENT_LAST_UPDATED" != "$LEGACY_LAST_UPDATED" ]] && is_valid_last_updated "$CURRENT_LAST_UPDATED"; then
     if [[ -n "${REGCLIENT_LAST_UPDATED:-}" ]]; then
-      prompt_last_updated "$NEW_VERSION" "$CURRENT_LAST_UPDATED"
+      prompt_last_updated "$VERSION_LABEL" "$CURRENT_LAST_UPDATED"
     else
       LAST_UPDATED=$CURRENT_LAST_UPDATED
       echo "Version $NEW_VERSION is already deployed; keeping existing lastUpdated=$LAST_UPDATED"
@@ -142,7 +197,7 @@ function installing_regclient() {
     fi
   else
     DEFAULT_LAST_UPDATED=$(date +%Y%m%d%H%M%S)
-    prompt_last_updated "$NEW_VERSION" "$DEFAULT_LAST_UPDATED"
+    prompt_last_updated "$VERSION_LABEL" "$DEFAULT_LAST_UPDATED"
   fi
 
   echo Installing reg client downloader. This may take a few minutes ..
