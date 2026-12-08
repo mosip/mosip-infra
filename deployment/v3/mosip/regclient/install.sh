@@ -21,21 +21,21 @@ kubectl create ns $NS
 LEGACY_LAST_UPDATED=20200729125958
 
 # Reads .regclient.version from a YAML file (block/flow mappings and tagged scalars).
-# Requires yq v4 or python3 with PyYAML. Exits if the file cannot be parsed.
+# Requires yq v4 or python3 with PyYAML when values.yaml is present. Returns non-zero on failure.
 function yaml_get_regclient_version() {
   local file=$1
   local out=""
   if command -v yq >/dev/null 2>&1; then
     if ! out=$(yq eval -r '.regclient.version // ""' "$file" 2>/dev/null); then
       echo "ERROR: cannot parse $file as YAML; EXITING." >&2
-      exit 1
+      return 1
     fi
     [[ "$out" == "null" ]] && out=""
     printf '%s' "$out"
     return 0
   fi
   if python3 -c 'import yaml' >/dev/null 2>&1; then
-    out=$(python3 - "$file" <<'PY'
+    if ! out=$(python3 - "$file" <<'PY'
 import sys
 import yaml
 path = sys.argv[1]
@@ -61,25 +61,47 @@ if not isinstance(reg, dict):
 version = reg.get("version")
 print("" if version is None else str(version))
 PY
-) || exit 1
+); then
+      return 1
+    fi
     printf '%s' "$out"
     return 0
   fi
   echo "ERROR: parsing $file requires yq (v4) or python3 with PyYAML; EXITING." >&2
-  exit 1
+  return 1
 }
 
-# Target version Helm will deploy: chart default, overridden by values.yaml when present.
+# Chart defaults from `helm show values` are block-form; awk is enough (skips YAML tags like !!str).
+function chart_default_regclient_version() {
+  local tmp version=""
+  tmp=$(mktemp)
+  if ! helm show values mosip/regclient --version "$CHART_VERSION" >"$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    return 0
+  fi
+  version=$(awk '
+    /^regclient:/ {r=1; next}
+    r && /^[^[:space:]#]/ {r=0}
+    r && /^[[:space:]]+version:/ {
+      for (i=2; i<=NF; i++) {
+        if ($i ~ /^!!/) continue
+        gsub(/["'\''\r]/, "", $i)
+        if ($i != "") { print $i; exit }
+      }
+    }' "$tmp")
+  rm -f "$tmp"
+  printf '%s' "$version"
+}
+
+# Target version Helm will deploy: chart default, overridden by optional values.yaml.
 # Does not fall back to the currently deployed version.
 function resolve_target_regclient_version() {
-  local version="" override="" tmp
-  tmp=$(mktemp)
-  if helm show values mosip/regclient --version "$CHART_VERSION" >"$tmp" 2>/dev/null; then
-    version=$(yaml_get_regclient_version "$tmp")
-  fi
-  rm -f "$tmp"
+  local version="" override=""
+  version=$(chart_default_regclient_version)
   if [[ -f values.yaml ]]; then
-    override=$(yaml_get_regclient_version values.yaml)
+    if ! override=$(yaml_get_regclient_version values.yaml); then
+      return 1
+    fi
     if [[ -n "$override" ]]; then
       version=$override
     fi
@@ -182,7 +204,7 @@ function installing_regclient() {
   CURRENT_VERSION=$(echo "$CURRENT_METADATA" | sed -n 's:.*<version>\(.*\)</version>.*:\1:p' | head -1)
   CURRENT_LAST_UPDATED=$(echo "$CURRENT_METADATA" | sed -n 's:.*<lastUpdated>\([0-9]*\)</lastUpdated>.*:\1:p' | head -1)
 
-  NEW_VERSION=$(resolve_target_regclient_version)
+  NEW_VERSION=$(resolve_target_regclient_version) || exit 1
   # Keep the stored date only when we know Helm will deploy the same version.
   # If the target version is unknown, do not assume it matches CURRENT_VERSION.
   VERSION_LABEL=${NEW_VERSION:-"(unknown version)"}
