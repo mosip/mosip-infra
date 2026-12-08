@@ -16,7 +16,7 @@ image:
 
 regclient:
   ## lastUpdated is NOT set here; install.sh asks for it (default: now). See README.md.
-  version: 1.2.0.1-SNAPSHOT
+  version: 1.2.0.2
   mountDir: /home/mosip/build_files/
   ## Currently this is hardcoded. Will change in the future
   cryptoKey: bBQX230Wskq6XpoZ1c+Ep1D+znxfT89NxLQ7P4KFkc4=
