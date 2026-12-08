@@ -30,7 +30,7 @@ Choosing the value:
 * Use the date from which clients are expected to start updating, normally the deployment date (the default). Operators then get the full `softwareUpdateCheck_configured_frequency` days of grace.
 * An older date shortens the grace period. A date older than `softwareUpdateCheck_configured_frequency` days forces the update immediately. A country can use this deliberately for a mandatory update.
 * Do not leave it hard-coded or very old, or every client is forced to update at once. Redeploying the same version must not change it, otherwise the grace period restarts. `install.sh` preserves it for you (override with `REGCLIENT_LAST_UPDATED`).
-* `regclient.version` in `values.yaml` must exactly match the client build version (e.g. `1.3.0` vs `1.3.0-SNAPSHOT`). Any mismatch is treated as an update.
+* `regclient.version` (chart default, optional `values.yaml`, or `--set`) must exactly match the client build version (e.g. `1.3.0` vs `1.3.0-SNAPSHOT`). Any mismatch is treated as an update.
 * **First install:** the chart fails if `regclient.lastUpdated` is empty or not exactly 14 digits. Use `--set-string regclient.lastUpdated=20260101000000`. In a values file, quote it (`lastUpdated: "20260101000000"`); an unquoted number is rendered in scientific notation and is rejected.
 * **Same-version upgrade without the value:** the chart may reuse `<lastUpdated>` from the existing ConfigMap (via Helm `lookup`). On a version change, explicitly supply a new `lastUpdated`; the chart may otherwise reuse the existing date. Fresh installs and `helm template` without a cluster still require the value.
 * Deployments done with older charts carry the legacy value `20200729125958`. The chart and `install.sh` reject that value and require a new date.
@@ -51,14 +51,16 @@ Choosing the value:
 The download URL will be available at `https://your-reglient-host`. Example: `https://reglient.sandbox.xyz.net`.
 
 ## Customization
-If you want to add extra environment variables to the regclient docker do follow the below mentioned steps.
-1. Add the variables in extraEnvVars section of the sample 'values.yaml.sample' file given.
-2. Rename 'values.yaml.sample' file to 'values.yaml'.
-3. Append 'values.yaml' to the install.sh script as '-f values.yaml' to include the environmental variables to the regclient docker.
- 
+Optional `values.yaml` (from `values.yaml.sample`) is picked up automatically by `install.sh` when present (`-f values.yaml`). You can also pass overrides with `--set` / `--set-string` (including `regclient.version` and `regclient.lastUpdated`).
+
+1. Add variables in the `extraEnvVars` section of `values.yaml.sample`.
+2. Rename `values.yaml.sample` to `values.yaml`.
+3. Run `./install.sh` (or the helm example below).
+
 ```
 # Set REGCLIENT_LAST_UPDATED to the intended yyyyMMddHHmmss wall-clock value before running.
-# For a same-version redeploy, reuse the stored ConfigMap date instead of date(1).
+# Fresh install / version change: use date(1) (or an explicit date).
+# Same-version redeploy: set REGCLIENT_LAST_UPDATED to the stored ConfigMap <lastUpdated> instead.
 REGCLIENT_LAST_UPDATED=${REGCLIENT_LAST_UPDATED:-$(date +%Y%m%d%H%M%S)}
 helm -n $NS upgrade --install regclient mosip/regclient \
   --set regclient.upgradeServerUrl=https://$INTERNAL_HOST \
