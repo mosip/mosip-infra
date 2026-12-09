@@ -77,7 +77,8 @@ function chart_default_regclient_version() {
   tmp=$(mktemp)
   if ! helm show values mosip/regclient --version "$CHART_VERSION" >"$tmp" 2>/dev/null; then
     rm -f "$tmp"
-    return 0
+    echo "ERROR: cannot read chart defaults for mosip/regclient --version $CHART_VERSION; EXITING." >&2
+    return 1
   fi
   version=$(awk '
     /^regclient:/ {r=1; next}
@@ -97,7 +98,7 @@ function chart_default_regclient_version() {
 # Does not fall back to the currently deployed version.
 function resolve_target_regclient_version() {
   local version="" override=""
-  version=$(chart_default_regclient_version)
+  version=$(chart_default_regclient_version) || return 1
   if [[ -f values.yaml ]]; then
     if ! override=$(yaml_get_regclient_version values.yaml); then
       return 1

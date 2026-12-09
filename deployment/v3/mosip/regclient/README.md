@@ -58,10 +58,10 @@ Optional `values.yaml` (from `values.yaml.sample`) is picked up automatically by
 3. Run `./install.sh` (or the helm example below).
 
 ```
-# Set REGCLIENT_LAST_UPDATED to the intended yyyyMMddHHmmss wall-clock value before running.
-# Fresh install / version change: use date(1) (or an explicit date).
-# Same-version redeploy: set REGCLIENT_LAST_UPDATED to the stored ConfigMap <lastUpdated> instead.
-REGCLIENT_LAST_UPDATED=${REGCLIENT_LAST_UPDATED:-$(date +%Y%m%d%H%M%S)}
+# Set REGCLIENT_LAST_UPDATED explicitly before running (yyyyMMddHHmmss wall-clock).
+# Fresh install / version change: e.g. REGCLIENT_LAST_UPDATED=$(date +%Y%m%d%H%M%S)
+# Same-version redeploy: set it to the stored ConfigMap <lastUpdated> (do not default to date(1)).
+: "${REGCLIENT_LAST_UPDATED:?Set the stored date for a same-version redeploy, or a new date for a new version}"
 helm -n $NS upgrade --install regclient mosip/regclient \
   --set regclient.upgradeServerUrl=https://$INTERNAL_HOST \
   --set regclient.healthCheckUrl=$HEALTH_URL \
