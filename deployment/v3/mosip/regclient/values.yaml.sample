@@ -1,3 +1,8 @@
 extraEnvVars:
   - name: client_certificate_env
     value: mosip_cer.cer
+# Optional: pin client build version (else chart default is used). Can also use:
+#   --set regclient.version=<version>
+# regclient:
+#   version: <client-build-version>
+# Do not set lastUpdated here; install.sh prompts / uses REGCLIENT_LAST_UPDATED and passes --set-string.
