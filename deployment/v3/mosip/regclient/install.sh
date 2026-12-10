@@ -234,7 +234,8 @@ function installing_regclient() {
     echo "ERROR: helm template failed for mosip/regclient --version $CHART_VERSION; EXITING." >&2
     exit 1
   }
-  if ! echo "$RENDERED" | grep -q "<lastUpdated>${LAST_UPDATED}</lastUpdated>"; then
+  # Avoid `echo | grep -q` under pipefail: grep -q can SIGPIPE on large renders.
+  if [[ "$RENDERED" != *"<lastUpdated>${LAST_UPDATED}</lastUpdated>"* ]]; then
     echo "ERROR: chart mosip/regclient:$CHART_VERSION does not honour regclient.lastUpdated=$LAST_UPDATED (legacy hard-coded date?). Use a chart published with registration-client #849; EXITING." >&2
     exit 1
   fi
