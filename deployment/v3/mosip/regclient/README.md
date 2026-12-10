@@ -34,7 +34,7 @@ Choosing the value:
 * **First install:** the chart fails if `regclient.lastUpdated` is empty or not exactly 14 digits. Use `--set-string regclient.lastUpdated=20260101000000`. In a values file, quote it (`lastUpdated: "20260101000000"`); an unquoted number is rendered in scientific notation and is rejected.
 * **Same-version upgrade without the value:** the chart may reuse `<lastUpdated>` from the existing ConfigMap (via Helm `lookup`). On a version change, explicitly supply a new `lastUpdated`; the chart may otherwise reuse the existing date. Fresh installs and `helm template` without a cluster still require the value.
 * Deployments done with older charts carry the legacy value `20200729125958`. The chart and `install.sh` reject that value and require a new date.
-* Chart version stays `12.0.3` (branch convention). Consumers that install this chart for the first time must pass `regclient.lastUpdated`. Same-version upgrades can omit it. On a version change, explicitly supply a new `lastUpdated`.
+* Chart version stays `12.0.3` (branch convention). Published `12.0.3` still hard-codes legacy `lastUpdated` until a chart republished with registration-client #849 is available; `install.sh` fails closed if the resolved chart does not render the selected date. After that publish, first installs must pass `regclient.lastUpdated`; same-version upgrades can omit it; on a version change, supply a new date.
 * The existing date is read from the release ConfigMap (label `app.kubernetes.io/instance=<release>`). If the release is deleted (`delete.sh`), it is lost and asked again on the next install.
 
 ## Restart
@@ -51,7 +51,7 @@ Choosing the value:
 The download URL will be available at `https://your-reglient-host`. Example: `https://reglient.sandbox.xyz.net`.
 
 ## Customization
-Optional `values.yaml` (from `values.yaml.sample`) is picked up automatically by `install.sh` when present (`-f values.yaml`). You can also pass overrides with `--set` / `--set-string` (including `regclient.version` and `regclient.lastUpdated`).
+Optional `values.yaml` (from `values.yaml.sample`) is picked up automatically by `install.sh` when present (`-f values.yaml`). For `install.sh`, set `regclient.version` in that file and use `REGCLIENT_LAST_UPDATED` for the timestamp. Only direct Helm commands, such as the example below, accept `--set` / `--set-string` overrides.
 
 1. Add variables in the `extraEnvVars` section of `values.yaml.sample`.
 2. Rename `values.yaml.sample` to `values.yaml`.

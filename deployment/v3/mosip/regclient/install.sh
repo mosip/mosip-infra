@@ -221,6 +221,24 @@ function installing_regclient() {
     prompt_last_updated "$VERSION_LABEL" "$DEFAULT_LAST_UPDATED"
   fi
 
+  # Published 12.0.3 still hard-codes legacy lastUpdated. Fail closed unless the
+  # resolved chart actually renders the selected date (registration-client #849).
+  RENDERED=$(helm -n "$NS" template "$RELEASE_NAME" mosip/regclient \
+    $VALUES_FILE_ARGS \
+    --set regclient.upgradeServerUrl=https://$REGCLIENT_HOST \
+    --set regclient.healthCheckUrl=$HEALTH_URL \
+    --set regclient.hostName=$INTERNAL_HOST \
+    --set-string regclient.lastUpdated="$LAST_UPDATED" \
+    --set istio.host=$REGCLIENT_HOST \
+    --version "$CHART_VERSION") || {
+    echo "ERROR: helm template failed for mosip/regclient --version $CHART_VERSION; EXITING." >&2
+    exit 1
+  }
+  if ! echo "$RENDERED" | grep -q "<lastUpdated>${LAST_UPDATED}</lastUpdated>"; then
+    echo "ERROR: chart mosip/regclient:$CHART_VERSION does not honour regclient.lastUpdated=$LAST_UPDATED (legacy hard-coded date?). Use a chart published with registration-client #849; EXITING." >&2
+    exit 1
+  fi
+
   echo Installing reg client downloader. This may take a few minutes ..
   helm -n $NS upgrade --install $RELEASE_NAME mosip/regclient \
     $VALUES_FILE_ARGS \
