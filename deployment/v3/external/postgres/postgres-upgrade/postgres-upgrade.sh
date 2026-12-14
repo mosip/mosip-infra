@@ -26,6 +26,14 @@ function upgrade_db() {
   if [ "$yn" = "Y" ]
     then
       echo "Checking $CSV_NAME. The DBs are not touched."
+      # The check and the upgrade read the same copies of the files, so that a change to them while the question
+      # below waits can't add hops, or another host, that the check didn't see.
+      RUN_DIR="$(mktemp -d)"
+      trap 'rm -rf "$RUN_DIR"' EXIT
+      cp "$CSV" "$RUN_DIR/upgrade.csv"
+      cp "$VALUES" "$RUN_DIR/values.yaml"
+      CSV="$RUN_DIR/upgrade.csv"
+      VALUES="$RUN_DIR/values.yaml"
       # A release of its own, since switching planOnly on and off in postgres-upgrade would repeat finished upgrades.
       # The changing "planRun" makes the check run again each time, even for a database whose "attempt" is set.
       PLAN=postgres-upgrade-plan
