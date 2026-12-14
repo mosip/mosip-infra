@@ -23,9 +23,9 @@ Set these, if needed, in front of the command: `NS` (the namespace of Postgres, 
 
 ## Init a specific DB
 `postgres-init.sh` reinstalls the chart. With `dbUserPasswords.dbuserPassword` empty, the chart writes a new random password to `db-common-secrets`, but the DBs that you don't initialize keep the old one, and the services read the Secret. So first keep the current password:
-1. Read it, from the namespace of Postgres:
+1. Read it, from the namespace of Postgres (`NS`, default `postgres`):
    ```sh
-   kubectl -n postgres get secret db-common-secrets -o jsonpath='{.data.db-dbuser-password}' | base64 -d
+   kubectl -n "${NS:-postgres}" get secret db-common-secrets -o jsonpath='{.data.db-dbuser-password}' | base64 -d
    ```
 1. Set it as `dbUserPasswords.dbuserPassword` in `values.yaml`.
 1. Disable init of all other DBs in `values.yaml` by setting `enabled: true` -> `false`, and run `postgres-init.sh`.
