@@ -33,5 +33,5 @@ extraDeploy:
         app.kubernetes.io/instance: '{{ .Release.Name }}'
         app.kubernetes.io/managed-by: '{{ .Release.Service }}'
     data:
-      mosip-database-hostname-override: "postgres-postgresql.postgres"
+      mosip-database-hostname-override: "postgres-postgresql.{{ .Release.Namespace }}"
       mosip-database-port-override: "5432"

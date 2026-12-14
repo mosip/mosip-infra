@@ -14,7 +14,7 @@ function installing_all() {
 
   cd $ROOT_DIR/postgres
   ./install.sh
-  ./init_db.sh
+  ./postgres-init/postgres-init.sh
 
   cd $ROOT_DIR/iam
   ./install.sh
