@@ -1,0 +1,61 @@
+## Values for postgres-upgrade/postgres-upgrade.sh. Anything not set here comes from the chart's values.yaml:
+## https://github.com/mosip/postgres-init/blob/develop/helm/postgres-upgrade/values.yaml
+##
+## The hops to run are listed in upgrade.csv: a Job runs only for a database that is enabled below AND has lines in
+## upgrade.csv. Set enabled: false to skip a database even if upgrade.csv lists it.
+##
+## Each database's git repo comes from the chart's values.yaml, and its branch defaults to the tag of the newest
+## version in its lines of upgrade.csv. Either can be overridden on a database, for example:
+##   mosip_kernel:
+##     enabled: true
+##     branch: v1.3.1
+##
+## The Jobs run in the namespace given to the script (NS=...), and read the Postgres host and Secrets from there.
+databaseDefaults:
+  host: "postgres-postgresql"
+  port: 5432
+  primaryLanguageCode: eng
+  su:
+    user: postgres
+    secret:
+      name: postgres-postgresql
+      key: postgres-password
+  dbUser:
+    secret:
+      name: db-common-secrets
+      key: db-dbuser-password
+
+databases:
+  mosip_kernel:
+    enabled: true
+  mosip_prereg:
+    enabled: true
+  mosip_regprc:
+    enabled: true
+  mosip_credential:
+    enabled: true
+  mosip_idmap:
+    enabled: true
+  mosip_idrepo:
+    enabled: true
+  mosip_ida:
+    enabled: true
+  mosip_pms:
+    enabled: true
+  mosip_master:
+    enabled: true
+  mosip_keymgr:
+    enabled: true
+  mosip_audit:
+    enabled: true
+  mosip_resident:
+    enabled: true
+  mosip_hotlist:
+    enabled: true
+  mosip_otp:
+    enabled: true
+  mosip_digitalcard:
+    enabled: true
+  ## Not supported yet: mosip-compliance-toolkit has no upgrade scripts from 1.3.2.
+  mosip_toolkit:
+    enabled: false
