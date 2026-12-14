@@ -29,7 +29,7 @@ This document describes how to configure external services like MinIO, Keycloak,
   data:
     postgresql-password: {{ base64 encoded superuser password }}
   ```
-* Proceed with **postgres-init** script from [here](../external/postgres/README.md#initialize-db).
+* Proceed with **postgres-init** script from [here](../external/postgres/postgres-init/README.md#initialize-db).
 
 
 ## Keycloak external configuration procedure

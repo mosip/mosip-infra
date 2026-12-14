@@ -1,15 +1,16 @@
 #!/bin/bash
 # Uninstalls all postgres resources
 ## Usage: ./delete.sh [kubeconfig]
+##   NS=postgres-test ./delete.sh    the namespace to delete Postgres from (default: postgres)
 
 if [ $# -ge 1 ] ; then
   export KUBECONFIG=$1
 fi
 
 function deleting_postgres() {
-  NS=postgres
+  NS="${NS:-postgres}"
   while true; do
-      read -p "CAUTION: PVC, PV will get deleted. If your PV is not in 'Retain' mode all data will be lost. Are you sure ? Y/n ?" yn
+      read -p "CAUTION: Postgres in namespace $NS, its PVC and PV will get deleted. If your PV is not in 'Retain' mode all data will be lost. Are you sure ? Y/n ?" yn
       if [ $yn = "Y" ]
         then
           helm -n $NS delete postgres
