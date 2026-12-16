@@ -16,7 +16,8 @@ chmod 777 /srv/nfs/mosip/<sandbox>/onboarder
 ```
 /srv/nfs/mosip/<sandbox>/onboarder *(ro,sync,no_root_squash,no_all_squash,insecure,subtree_check)
 ```
-* Set `values.yaml` to run onboarder for specific modules.
+* Set `values.yaml` to run onboarder for specific modules. ABIS is set in `abis-values.yaml` instead.
+* `install.sh` installs two releases: `abis-onboarder` onboards ABIS first, and when its Job has finished, `partner-onboarder` onboards the modules in `values.yaml` in parallel. Onboarders running in parallel on a fresh install can race on adding the ROOT and PMS certificates to the trust store and fail with `cert_thumbprint_unique` ([mosip/infra#317](https://github.com/mosip/infra/issues/317)). The ABIS Job completes even when onboarding fails, so check the `abis` report.
 * run `./install.sh`.
 ```
 ./install.sh

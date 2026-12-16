@@ -4,12 +4,13 @@ image:
   tag: develop
 
 onboarding:
+  # ABIS is not in this list: install.sh onboards it first, in its own release
+  # abis-onboarder (abis-values.yaml), and only then runs these modules in parallel.
+  # See mosip/infra#317.
   modules:
     - name: ida
       enabled: true
     - name: print
-      enabled: true
-    - name: abis
       enabled: true
     - name: resident
       enabled: true

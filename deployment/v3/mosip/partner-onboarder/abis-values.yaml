@@ -1,0 +1,10 @@
+# Modules for the abis-onboarder release, used by install.sh on top of values.yaml.
+# ABIS is onboarded on its own, before the partner-onboarder release starts the other
+# modules in parallel. On a fresh install, the first partner certificate upload adds the
+# keymanager ROOT and PMS certificates to the AUTH trust store; uploads running in
+# parallel can race on that insert and fail with cert_thumbprint_unique (mosip/infra#317).
+# This list replaces the one in values.yaml. Set enabled: false to skip ABIS.
+onboarding:
+  modules:
+    - name: abis
+      enabled: true

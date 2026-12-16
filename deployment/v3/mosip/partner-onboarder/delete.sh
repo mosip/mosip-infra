@@ -11,8 +11,13 @@ function deleting_onboarder() {
   while true; do
       read -p "Are you sure you want to delete all partner-onboarder ?(Y/n) " yn
       if [[ $yn = "Y" ]] || [[ $yn = "y" ]]; then
-        echo Deleting partner-onboarder helm
-        helm -n $NS delete partner-onboarder
+        # abis-onboarder runs ABIS separately (see install.sh); older installs don't have it.
+        for release in abis-onboarder partner-onboarder; do
+          if helm -n $NS status $release >/dev/null 2>&1; then
+            echo Deleting $release helm
+            helm -n $NS delete $release
+          fi
+        done
         break
       fi
   done
