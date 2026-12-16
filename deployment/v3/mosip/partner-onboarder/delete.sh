@@ -12,10 +12,15 @@ function deleting_onboarder() {
       read -p "Are you sure you want to delete all partner-onboarder ?(Y/n) " yn
       if [[ $yn = "Y" ]] || [[ $yn = "y" ]]; then
         # abis-onboarder runs ABIS separately (see install.sh); older installs don't have it.
+        # helm list prints nothing for a missing release and fails if the cluster can't be
+        # reached; set -e then stops the script, so a lookup error isn't taken as "not there".
         for release in abis-onboarder partner-onboarder; do
-          if helm -n $NS status $release >/dev/null 2>&1; then
+          found=$(helm -n $NS list -a -q -f "^${release}\$")
+          if [ -n "$found" ]; then
             echo Deleting $release helm
             helm -n $NS delete $release
+          else
+            echo "$release helm not installed; skipping"
           fi
         done
         break
