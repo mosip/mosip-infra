@@ -122,7 +122,7 @@ function installing_onboarder() {
   # has finished (--wait-for-jobs alone doesn't wait). The Job also completes when
   # onboarding fails, so check the abis report.
   echo Onboarding ABIS partner
-  install_onboarder abis-onboarder -f values.yaml -f abis-values.yaml --wait --wait-for-jobs --timeout 20m
+  install_onboarder abis-onboarder -f values.yaml -f abis-values.yaml --wait --wait-for-jobs --timeout 5m
 
   echo Onboarding Platform partners
   install_onboarder partner-onboarder -f values.yaml
