@@ -6,6 +6,21 @@ if [ $# -ge 1 ] ; then
   export KUBECONFIG=$1
 fi
 
+# Installs one onboarder release: install_onboarder <release> <extra helm options>
+function install_onboarder() {
+  local release=$1; shift
+  helm -n $NS install $release mosip/partner-onboarder \
+  $NFS_OPTION \
+  $S3_OPTION \
+  --set onboarding.variables.push_reports_to_s3=$push_reports_to_s3 \
+  --set extraEnvVarsCM[0]=global \
+  --set extraEnvVarsCM[1]=keycloak-env-vars \
+  --set extraEnvVarsCM[2]=keycloak-host \
+  $ENABLE_INSECURE \
+  "$@" \
+  --version $CHART_VERSION
+}
+
 function installing_onboarder() {
 
   read -p "Is values.yaml for onboarder chart set correctly as part of pre-requisites? (Y/n) : " yn;
@@ -101,18 +116,16 @@ function installing_onboarder() {
   sed -i 's/\r$//' copy_secrets.sh
   ./copy_secrets.sh
 
+  # ABIS is onboarded first, in its own release: onboarders running in parallel on a
+  # fresh install can race on adding the ROOT and PMS certificates to the trust store
+  # (mosip/infra#317). --wait --wait-for-jobs holds the next install until the ABIS Job
+  # has finished (--wait-for-jobs alone doesn't wait). The Job also completes when
+  # onboarding fails, so check the abis report.
+  echo Onboarding ABIS partner
+  install_onboarder abis-onboarder -f values.yaml -f abis-values.yaml --wait --wait-for-jobs --timeout 5m
+
   echo Onboarding Platform partners
-  helm -n $NS install partner-onboarder mosip/partner-onboarder \
-  $NFS_OPTION \
-  $S3_OPTION \
-  --set onboarding.variables.push_reports_to_s3=$push_reports_to_s3 \
-  --set extraEnvVarsCM[0]=global \
-  --set extraEnvVarsCM[1]=keycloak-env-vars \
-  --set extraEnvVarsCM[2]=keycloak-host \
-  $ENABLE_INSECURE \
-  -f values.yaml \
-  --version $CHART_VERSION \
-  --wait-for-jobs
+  install_onboarder partner-onboarder -f values.yaml
 
 echo "Reports are moved to S3/NFS under onboarder bucket"
     return 0
